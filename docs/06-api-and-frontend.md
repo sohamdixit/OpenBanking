@@ -1,0 +1,219 @@
+# 06 — API and frontend
+
+## Two backends, one browser
+
+The frontend talks to two services:
+
+| Service | Port | Purpose |
+| --- | --- | --- |
+| `query-api` | 8080 | All reads, plus manual re-categorisation |
+| `ingestion-service` | 8081 | Connecting a bank, triggering a sync, connection status |
+
+A real system would put an API gateway in front so the browser sees one origin. For
+v1 both services enable CORS for `http://localhost:3000` and the frontend holds two
+base URLs. This is a known simplification, recorded in
+[`08-decisions.md`](08-decisions.md).
+
+It is done this way rather than proxying connect calls through `query-api` because
+that would put write-side concerns into a service whose entire justification is
+being a thin read layer.
+
+---
+
+## `query-api` endpoints
+
+All read from `read_model` only. No connection to `write_model` exists.
+
+### `GET /api/accounts`
+
+Connected accounts with sync state. Powers the header and the sync indicator.
+
+```json
+[
+  {
+    "accountId": "9f1c...",
+    "displayName": "Current Account",
+    "currency": "GBP",
+    "connectionStatus": "ACTIVE",
+    "lastSyncedAt": "2026-09-06T14:32:11Z",
+    "consentExpiresAt": "2026-11-14T09:00:00Z",
+    "cadenceTier": "ACTIVE"
+  }
+]
+```
+
+### `GET /api/transactions`
+
+| Parameter | Default | Notes |
+| --- | --- | --- |
+| `from` / `to` | Last 30 days | ISO dates |
+| `category` | all | Repeatable |
+| `status` | all | `PENDING` / `SETTLED` |
+| `search` | — | Substring on description and merchant |
+| `page` / `size` | 0 / 50 | Keyset pagination on `(booked_at, id)` |
+
+```json
+{
+  "items": [
+    {
+      "dedupKey": "ptx:tx_00009...",
+      "bookedAt": "2026-09-05T18:22:00Z",
+      "description": "TESCO STORES 3421",
+      "merchantName": "Tesco",
+      "amountMinor": -1847,
+      "currency": "GBP",
+      "status": "SETTLED",
+      "category": "Groceries",
+      "categorySource": "RULE"
+    }
+  ],
+  "nextCursor": "eyJib29rZWRBdCI6..."
+}
+```
+
+`categorySource` is returned so the UI can distinguish a confident rule match from
+an `UNCATEGORIZED` fallback, and so the user knows which rows are worth correcting.
+
+### `GET /api/analytics/spend-by-category`
+
+```sql
+SELECT category, SUM(-amount_minor) AS total_minor, COUNT(*) AS txn_count
+FROM read_model.categorized_transaction
+WHERE booked_at >= :from AND booked_at < :to
+  AND amount_minor < 0
+  AND status = 'SETTLED'
+GROUP BY category
+ORDER BY total_minor DESC;
+```
+
+Computed on read, not pre-aggregated — see
+[`02-architecture.md`](02-architecture.md) for why. At a few thousand rows this is
+sub-millisecond and always current.
+
+Note `amount_minor < 0`: only money leaving the account counts as spend. Including
+incoming transfers would make the totals meaningless.
+
+`status = 'SETTLED'` because pending amounts change. The UI shows pending
+transactions in the list but excludes them from spend totals, and says so.
+
+### `GET /api/analytics/spend-over-time`
+
+Same filter, grouped by `date_trunc(:granularity, booked_at)` where granularity is
+`day`, `week`, or `month`. Returns a continuous series with zero-filled empty
+periods, so the chart does not imply data is missing where nothing was spent.
+
+### `PATCH /api/transactions/{dedupKey}/category`
+
+The only write `query-api` accepts. Body: `{"category": "Groceries"}`.
+
+Writes a `category_override` row and updates the projection in place. The override
+row is the durable part — see [`05-events-and-consumers.md`](05-events-and-consumers.md).
+
+### `GET /api/categories`
+
+The list of valid categories, for the dropdown.
+
+---
+
+## `ingestion-service` endpoints
+
+### `POST /connect/start`
+
+Returns the TrueLayer authorisation URL with a generated `state` value, stored
+server-side for CSRF validation on return.
+
+### `POST /connect/callback`
+
+Body: `{"code": "...", "state": "..."}`. Validates `state`, exchanges the code
+server-to-server, encrypts and stores tokens, fetches the account list, schedules
+the first poll.
+
+The authorisation code never leaves the backend after this point, and no token is
+ever returned to the browser.
+
+### `POST /accounts/{accountId}/sync`
+
+Sets `next_poll_at = now()` and returns `202 Accepted`. Does not call TrueLayer
+inline — see [`04-ingestion.md`](04-ingestion.md) for why. Rate-limited to once per
+minute per account.
+
+### `GET /connections`
+
+Connection status and both expiry clocks, for the reconnect prompt.
+
+### `POST /admin/replay`
+
+Body: `{"accountId": "...", "from": "...", "to": "..."}`. Re-publishes history from
+`raw_transaction`. Not exposed in the UI.
+
+---
+
+## Frontend
+
+React with Recharts. Three screens plus a persistent header.
+
+```mermaid
+flowchart LR
+    A["/connect<br/>Connect Bank"] -->|on success| B["/<br/>Dashboard"]
+    B <--> C["/transactions<br/>Transaction list"]
+    B -.->|consent expiring| A
+
+    style B fill:#2d3748,color:#fff
+```
+
+### Connect Bank
+
+Handles the four states of a connection attempt: not connected, redirecting,
+processing callback, connected. Errors have to be legible — "the bank declined the
+connection" is useful, a raw OAuth error code is not.
+
+### Dashboard
+
+Spend by category (donut or horizontal bar) and spend over time (bar chart), with a
+period selector. Empty state matters here: a newly connected account has no data
+until the first poll completes, and the screen should say that rather than render
+an empty chart.
+
+### Transaction list
+
+Filterable, paginated, with inline category editing. Pending transactions are shown
+visually distinct and excluded from totals, with a note explaining why.
+
+### The sync indicator
+
+The frontend cannot pretend the data is live, because it is not. The header always
+shows sync state:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Synced
+    Synced --> Syncing: Manual sync, or<br/>poll in progress
+    Syncing --> Synced: Poll completed
+    Synced --> Stale: No successful poll<br/>in 2x expected interval
+    Stale --> Synced: Poll completed
+    Synced --> ConsentExpiring: consent_expires_at<br/>within 7 days
+    ConsentExpiring --> [*]: User reconnects
+    Synced --> Error: Connection in ERROR/REVOKED
+    Error --> [*]: User reconnects
+```
+
+| State | Display |
+| --- | --- |
+| `Synced` | "Last synced 14:32" |
+| `Syncing` | "Syncing…" with a spinner |
+| `Stale` | "Last synced 3 hours ago" with a warning tint |
+| `ConsentExpiring` | Banner: "Bank connection expires in 5 days. Reconnect." |
+| `Error` | Banner: "Can't reach your bank. Reconnect." |
+
+The `ConsentExpiring` banner is the one that matters most. The 90-day expiry is
+invisible to the user and, unwarned, the symptom is simply that new transactions
+stop appearing — with nothing on screen explaining why.
+
+### State management
+
+React Context holding accounts, sync status, and cached dashboard data. No Redux,
+no Zustand, no React Query — three screens and a handful of endpoints do not need
+them, and adding a state library here would be complexity bought with nothing.
+
+Polling for sync status: the dashboard refetches `/api/accounts` every 30 seconds
+while mounted, so the "last synced" timestamp stays honest without WebSockets.
