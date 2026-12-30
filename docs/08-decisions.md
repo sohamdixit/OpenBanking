@@ -41,7 +41,7 @@ completes. Neither is a push about account activity.
 **Why:** There is no alternative with this provider.
 
 **Cost:** Data is near-real-time, not real-time. The UI must display sync state
-honestly (ADR-013), and the resume wording must not claim "real-time" (ADR-014).
+honestly (see [`06-api-and-frontend.md`](06-api-and-frontend.md)), and the resume wording must not claim "real-time" (ADR-014).
 
 **Consequence:** Because polling is forced, the polling has to be *good* — per-account
 cadence, incremental fetch with overlap, deduplication, backoff. See
@@ -49,29 +49,28 @@ cadence, incremental fetch with overlap, deduplication, backoff. See
 
 ---
 
-### ADR-003 — Kafka, justified by replay and nothing else
+### ADR-003 — Kafka, to build an event-driven pipeline
 
 **Date:** 2026-09-06 · **Status:** Accepted
 
 Publish transactions to a Kafka topic between ingestion and categorisation.
 
-**Why — honestly:** At this volume Kafka's throughput and fan-out benefits are not
-exercised. One producer, one consumer, tens of events per day. A database table
-would be functionally equivalent.
+**Why — honestly:** Building an event-driven pipeline is a goal of this project. Kafka
+also decouples the services: ingestion keeps working while categorisation is down, and
+the events wait in the topic. At this volume its throughput and fan-out benefits are
+not exercised, and a database table would be functionally equivalent.
 
-The one benefit real at this scale is **replay**. When categorisation rules change
-the projection must be rebuilt, and re-fetching from TrueLayer to do that is not
-viable — rate limits, capped history, 90-day consent. An event log rebuilds it with
-no external calls.
+**Replay is not the reason.** Replay is possible because `raw_transaction` keeps the
+full history. It reads from Postgres and re-publishes through Kafka.
 
-The other reason is honest and separate: building a production-shaped event-driven
-pipeline is an explicit goal of the project.
+**Rejected:** *Replaying from Kafka itself* — it would mean keeping messages forever and
+backing up the broker, so there would be two full copies of the history to look after.
 
 **Cost:** A broker to run, at-least-once semantics to absorb, and a dual-write
 problem to solve (ADR-004).
 
-**The check on this decision:** replay must actually work, with an integration test
-proving it. If replay is never built, Kafka is decoration and should be removed.
+**Revisit if:** learning Kafka stops being a goal. The consumer could then read the
+outbox directly.
 
 ---
 
@@ -108,7 +107,7 @@ few thousand indexed rows is sub-millisecond. Pre-aggregating would solve a prob
 that does not exist.
 
 The separation is justified differently: the write side is what the bank told us
-(immutable, source of truth, unrecoverable if lost); the read side is what we
+(source of truth, never deleted, unrecoverable if lost); the read side is what we
 concluded (derived, disposable, rebuildable). That distinction is genuinely useful
 at any scale, and it is what makes replay meaningful.
 

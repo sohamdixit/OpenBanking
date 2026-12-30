@@ -1,5 +1,7 @@
 # 06 — API and frontend
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 ## Two backends, one browser
 
 The frontend talks to two services:
@@ -7,11 +9,11 @@ The frontend talks to two services:
 | Service | Port | Purpose |
 | --- | --- | --- |
 | `query-api` | 8080 | All reads, plus manual re-categorisation |
-| `ingestion-service` | 8081 | Connecting a bank, triggering a sync, connection status |
+| `ingestion-service` | 8081 | Connecting a bank and triggering a sync (planned) |
 
 A real system would put an API gateway in front so the browser sees one origin. For
-v1 both services enable CORS for `http://localhost:3000` and the frontend holds two
-base URLs. This is a known simplification, recorded in
+v1 each service the browser calls enables CORS for the frontend, which holds a base URL
+for each. Today the frontend only calls `query-api`. This is a known simplification, recorded in
 [`08-decisions.md`](08-decisions.md).
 
 It is done this way rather than proxying connect calls through `query-api` because
@@ -22,7 +24,8 @@ being a thin read layer.
 
 ## `query-api` endpoints
 
-All read from `read_model` only. No connection to `write_model` exists.
+All use `read_model` only and never query `write_model`. Every `from` / `to` is an ISO
+date (`2026-09-06`) in UTC: `from` is inclusive, `to` is exclusive.
 
 ### `GET /api/accounts`
 
@@ -46,11 +49,11 @@ Connected accounts with sync state. Powers the header and the sync indicator.
 
 | Parameter | Default | Notes |
 | --- | --- | --- |
-| `from` / `to` | Last 30 days | ISO dates |
+| `from` / `to` | all | |
 | `category` | all | Repeatable |
 | `status` | all | `PENDING` / `SETTLED` |
 | `search` | — | Substring on description and merchant |
-| `page` / `size` | 0 / 50 | Keyset pagination on `(booked_at, id)` |
+| `page` / `size` | 0 / 50 | Offset pagination, newest first |
 
 ```json
 {
@@ -67,7 +70,9 @@ Connected accounts with sync state. Powers the header and the sync indicator.
       "categorySource": "RULE"
     }
   ],
-  "nextCursor": "eyJib29rZWRBdCI6..."
+  "page": 0,
+  "size": 50,
+  "hasMore": true
 }
 ```
 
@@ -75,6 +80,8 @@ Connected accounts with sync state. Powers the header and the sync indicator.
 an `UNCATEGORIZED` fallback, and so the user knows which rows are worth correcting.
 
 ### `GET /api/analytics/spend-by-category`
+
+`from` / `to` default to the last 30 days, including today.
 
 ```sql
 SELECT category, SUM(-amount_minor) AS total_minor, COUNT(*) AS txn_count
@@ -98,8 +105,8 @@ transactions in the list but excludes them from spend totals, and says so.
 
 ### `GET /api/analytics/spend-over-time`
 
-Same filter, grouped by `date_trunc(:granularity, booked_at)` where granularity is
-`day`, `week`, or `month`. Returns a continuous series with zero-filled empty
+Same filter and defaults, grouped by `:granularity` in UTC, where granularity is `day`
+(the default), `week`, or `month`. Returns a continuous series with zero-filled empty
 periods, so the chart does not imply data is missing where nothing was spent.
 
 ### `PATCH /api/transactions/{dedupKey}/category`
@@ -108,14 +115,17 @@ The only write `query-api` accepts. Body: `{"category": "Groceries"}`.
 
 Writes a `category_override` row and updates the projection in place. The override
 row is the durable part — see [`05-events-and-consumers.md`](05-events-and-consumers.md).
+Returns `404` if the transaction does not exist.
 
 ### `GET /api/categories`
 
-The list of valid categories, for the dropdown.
+The categories used by merchant rules, plus `UNCATEGORIZED`, for the dropdown.
 
 ---
 
 ## `ingestion-service` endpoints
+
+Only `POST /admin/replay` exists today. The rest arrive with the TrueLayer connection.
 
 ### `POST /connect/start`
 
@@ -137,25 +147,23 @@ Sets `next_poll_at = now()` and returns `202 Accepted`. Does not call TrueLayer
 inline — see [`04-ingestion.md`](04-ingestion.md) for why. Rate-limited to once per
 minute per account.
 
-### `GET /connections`
-
-Connection status and both expiry clocks, for the reconnect prompt.
-
 ### `POST /admin/replay`
 
-Body: `{"accountId": "...", "from": "...", "to": "..."}`. Re-publishes history from
-`raw_transaction`. Not exposed in the UI.
+Body: `{"accountId": "...", "from": "2026-09-01", "to": "2026-10-01"}`. The dates are
+optional. Re-publishes history from `raw_transaction`, skipping `DROPPED` rows. Not
+exposed in the UI.
 
 ---
 
 ## Frontend
 
-React with Recharts. Three screens plus a persistent header.
+React with Recharts. Three tabs plus a persistent header; there is no router. The
+connect flow will need a `/callback` route.
 
 ```mermaid
 flowchart LR
-    A["/connect<br/>Connect Bank"] -->|on success| B["/<br/>Dashboard"]
-    B <--> C["/transactions<br/>Transaction list"]
+    A["Connect"] -->|on success| B["Dashboard"]
+    B <--> C["Transactions"]
     B -.->|consent expiring| A
 
     style B fill:#2d3748,color:#fff
@@ -163,7 +171,7 @@ flowchart LR
 
 ### Connect Bank
 
-Handles the four states of a connection attempt: not connected, redirecting,
+Today this only shows the seeded connection. The target handles the four states of a connection attempt: not connected, redirecting,
 processing callback, connected. Errors have to be legible — "the bank declined the
 connection" is useful, a raw OAuth error code is not.
 
@@ -182,7 +190,8 @@ visually distinct and excluded from totals, with a note explaining why.
 ### The sync indicator
 
 The frontend cannot pretend the data is live, because it is not. The header always
-shows sync state:
+shows sync state. Today it shows the last synced time and the consent banner; the other
+states need polling:
 
 ```mermaid
 stateDiagram-v2
@@ -199,10 +208,10 @@ stateDiagram-v2
 
 | State | Display |
 | --- | --- |
-| `Synced` | "Last synced 14:32" |
+| `Synced` | "Synced 5 min ago" |
 | `Syncing` | "Syncing…" with a spinner |
-| `Stale` | "Last synced 3 hours ago" with a warning tint |
-| `ConsentExpiring` | Banner: "Bank connection expires in 5 days. Reconnect." |
+| `Stale` | "Synced 3 hr ago" with a warning tint |
+| `ConsentExpiring` | Banner: "Bank connection expires in 5 days. Reconnect to keep syncing." |
 | `Error` | Banner: "Can't reach your bank. Reconnect." |
 
 The `ConsentExpiring` banner is the one that matters most. The 90-day expiry is
@@ -211,9 +220,8 @@ stop appearing — with nothing on screen explaining why.
 
 ### State management
 
-React Context holding accounts, sync status, and cached dashboard data. No Redux,
-no Zustand, no React Query — three screens and a handful of endpoints do not need
+Local component state (`useState`), fetched per screen. No Context, no Redux, no Zustand, no React Query — three screens and a handful of endpoints do not need
 them, and adding a state library here would be complexity bought with nothing.
 
-Polling for sync status: the dashboard refetches `/api/accounts` every 30 seconds
+Polling for sync status: the header refetches `/api/accounts` every 30 seconds
 while mounted, so the "last synced" timestamp stays honest without WebSockets.

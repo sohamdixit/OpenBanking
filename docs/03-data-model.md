@@ -1,5 +1,7 @@
 # 03 — Data model
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 Two schemas in one PostgreSQL instance. The separation is logical, not physical —
 see [`02-architecture.md`](02-architecture.md) for why.
 
@@ -7,7 +9,8 @@ see [`02-architecture.md`](02-architecture.md) for why.
 erDiagram
     BANK_CONNECTION ||--o{ ACCOUNT : "exposes"
     ACCOUNT ||--o{ RAW_TRANSACTION : "holds"
-    RAW_TRANSACTION ||--o| OUTBOX : "emits"
+    ACCOUNT ||--o| ACCOUNT_SUMMARY : "summarised in"
+    RAW_TRANSACTION ||--o{ OUTBOX : "emits"
     RAW_TRANSACTION ||--o| CATEGORIZED_TRANSACTION : "projects to"
     CATEGORIZED_TRANSACTION }o--o| CATEGORY_OVERRIDE : "overridden by"
     MERCHANT_RULE }o--o{ CATEGORIZED_TRANSACTION : "assigns category to"
@@ -41,12 +44,14 @@ erDiagram
         uuid account_id FK
         text dedup_key UK
         text provider_transaction_id
+        text truelayer_transaction_id
         text status
         bigint amount_minor
         char3 currency
         timestamptz booked_at
         text description
         text merchant_name
+        text provider_category
         jsonb provider_payload
         uuid settled_by FK
         timestamptz first_seen_at
@@ -90,6 +95,16 @@ erDiagram
         text category
         timestamptz created_at
     }
+
+    ACCOUNT_SUMMARY {
+        uuid account_id PK
+        text display_name
+        char3 currency
+        text connection_status
+        text cadence_tier
+        timestamptz last_synced_at
+        timestamptz consent_expires_at
+    }
 ```
 
 ---
@@ -132,7 +147,7 @@ One row per account exposed by a connection. This table carries all polling stat
 | `cadence_tier` | `text` | `ACTIVE` / `DORMANT` — drives poll frequency |
 | `next_poll_at` | `timestamptz` | **The scheduler reads only this.** Per-account cadence lives here. |
 | `settled_watermark` | `timestamptz` | Newest settled transaction seen. Basis for the incremental `from` parameter. |
-| `last_successful_poll_at` | `timestamptz` | Powers the UI's "last synced at" |
+| `last_successful_poll_at` | `timestamptz` | Copied to `account_summary` for the UI's "last synced" |
 | `consecutive_failures` | `int` | Drives exponential backoff |
 
 Index: `(next_poll_at)` — the scheduler's only lookup.
@@ -185,7 +200,8 @@ cheap regardless of how large the table grows.
 
 ## `read_model` — what we concluded
 
-Everything here is derived and can be dropped and rebuilt from the write side.
+`categorized_transaction` is derived and can be dropped and rebuilt from the write side.
+`merchant_rule` and `category_override` cannot: they are inputs to that rebuild.
 
 ### `categorized_transaction`
 
@@ -196,7 +212,7 @@ the UI needs so that no join back to `write_model` is ever required.
 | --- | --- | --- |
 | `id` | `uuid` PK | |
 | `account_id` | `uuid` | Not a foreign key — different schema, deliberately uncoupled |
-| `dedup_key` | `text` **UNIQUE** | The idempotency key for the upsert |
+| `dedup_key` | `text` **UNIQUE** | The idempotency key for the upsert. Unique across all accounts here, but per account in `raw_transaction`; revisit before adding a second bank. |
 | `amount_minor` | `bigint` | |
 | `currency` | `char(3)` | |
 | `booked_at` | `timestamptz` | |
@@ -236,6 +252,21 @@ Separate from `categorized_transaction` for one specific reason: **a replay must
 not wipe the user's manual corrections.** Because overrides live in their own
 table, rebuilding the projection re-reads them and re-applies them. If the override
 were a column on the projection row, a rebuild would silently destroy it.
+
+### `account_summary`
+
+One row per account, written by `ingestion-service`, so `query-api` never has to read
+`write_model`.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `account_id` | `uuid` PK | |
+| `display_name` | `text` | |
+| `currency` | `char(3)` | |
+| `connection_status` | `text` | Copied from `bank_connection.status` |
+| `cadence_tier` | `text` | |
+| `last_synced_at` | `timestamptz` nullable | Copied from `account.last_successful_poll_at` |
+| `consent_expires_at` | `timestamptz` nullable | |
 
 ---
 
@@ -279,7 +310,7 @@ order:
 flowchart TB
     A[Transaction from TrueLayer] --> B{provider_transaction_id<br/>present?}
     B -->|Yes| C["dedup_key = 'ptx:' + provider_transaction_id"]
-    B -->|No| D{Settled?}
+    B -->|No| D{normalised_provider_<br/>transaction_id present?}
     D -->|Yes| E["dedup_key = 'nrm:' + normalised_provider_transaction_id"]
     D -->|No| F["dedup_key = 'syn:' + sha256(<br/>account_id, booked_at date,<br/>amount_minor, currency,<br/>normalise(description))"]
     C --> G[UPSERT ON CONFLICT dedup_key]

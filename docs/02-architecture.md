@@ -1,5 +1,7 @@
 # 02 — Architecture
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 ## The whole system on one page
 
 ```mermaid
@@ -20,7 +22,7 @@ flowchart TB
 
     subgraph PostgreSQL
         WRITE[("schema: write_model<br/>bank_connection, account,<br/>raw_transaction, outbox")]
-        READ[("schema: read_model<br/>categorized_transaction,<br/>merchant_rule, category_override")]
+        READ[("schema: read_model<br/>categorized_transaction,<br/>merchant_rule, category_override,<br/>account_summary")]
     end
 
     FE[React frontend]
@@ -30,7 +32,8 @@ flowchart TB
     ING -->|"outbox poller publishes"| TOPIC
     TOPIC -->|consume| CAT
     CAT -->|"read rules, upsert projection"| READ
-    API -->|"read only"| READ
+    API -->|"read, save overrides"| READ
+    ING -->|"account_summary"| READ
     FE -->|"reads: transactions, analytics"| API
     FE -->|"writes: connect bank, trigger sync"| ING
 
@@ -54,6 +57,8 @@ transaction record.
 - Writes outbox rows in the same database transaction as the raw rows.
 - Runs the outbox poller that publishes to Kafka.
 - Exposes a replay endpoint that re-publishes history.
+- Maintains `read_model.account_summary`, so `query-api` can show sync state without
+  reading `write_model`.
 
 **Does not:** categorise anything, or serve the dashboard.
 
@@ -62,7 +67,7 @@ credentials. That containment is deliberate.
 
 ### `categorization-service`
 
-**Owns:** the read model.
+**Owns:** the transaction projection in the read model.
 
 **Responsibilities**
 - Consumes the `transactions` topic.
@@ -72,16 +77,18 @@ credentials. That containment is deliberate.
 
 **Does not:** talk to TrueLayer, or serve HTTP traffic beyond a health endpoint.
 
-It is a pure function from event to projection row. That is what makes replay safe.
+The same event, rules and overrides always give the same projection row. That is what
+makes replay safe.
 
 ### `query-api`
 
-**Owns:** nothing. It is deliberately stateless and logic-free.
+**Owns:** manual category overrides. Otherwise it is deliberately stateless and
+logic-free.
 
 **Responsibilities**
 - Serves the dashboard: transaction list, spend-by-category, spend-over-time.
 - Accepts manual re-categorisation and writes a `category_override` row.
-- Reads exclusively from `read_model`. It has no connection to `write_model`.
+- Uses `read_model` only. It never queries `write_model`.
 
 If you find yourself putting business logic here, it belongs in
 `categorization-service` instead.
@@ -98,16 +105,14 @@ Kafka's headline benefits (throughput, many independent consumer groups,
 backpressure) are **not exercised**. A database table and a scheduled job would be
 functionally equivalent.
 
-The one benefit that is real at this scale is **replay**:
+Kafka is here because building an event-driven pipeline is a goal of this project. It
+also decouples the services: ingestion keeps working while categorisation is down, and
+the events wait in the topic.
 
-> When the categorisation rules change, the read model must be rebuilt. Re-fetching
-> from TrueLayer to do that is not an option — we are rate-limited, transaction
-> history is capped, and consent expires every 90 days. The event log lets us
-> rebuild the projection from data we already hold, with no external calls.
-
-That is the justification, and it only holds if replay actually works. So it is a
-first-class feature with an endpoint and a test, not an afterthought — see
-[`05-events-and-consumers.md`](05-events-and-consumers.md).
+Replay is **not** the reason. It works because `raw_transaction` keeps the full
+history; Kafka only carries the re-published events. See
+[`05-events-and-consumers.md`](05-events-and-consumers.md) and ADR-003 in
+[`08-decisions.md`](08-decisions.md).
 
 ### Why CQRS — and what it is *not* for
 
@@ -121,9 +126,9 @@ The separation is justified on **provenance** instead:
 | Write side (`write_model`) | Read side (`read_model`) |
 | --- | --- |
 | What the bank actually told us | What we concluded from it |
-| Append-only, never edited | Rebuilt at will |
-| Source of truth | Derived and disposable |
-| Loss is unrecoverable | Loss costs one replay |
+| Rows are updated as the bank changes them, never deleted | Projection is rebuilt at will |
+| Source of truth | Derived, except rules and overrides |
+| Loss is unrecoverable | Losing the projection costs one replay |
 
 That distinction is genuinely useful. If a category looks wrong, you can always go
 back to the untouched provider payload and see exactly what arrived. Keeping
@@ -248,7 +253,7 @@ flowchart TB
         I["ingestion-service<br/>:8081"]
         C["categorization-service<br/>:8082"]
         Q["query-api<br/>:8080"]
-        F["frontend<br/>:3000"]
+        F["frontend<br/>:3001"]
     end
 
     I --> PG
@@ -264,5 +269,6 @@ flowchart TB
 Note that the frontend talks to **two** backends: `query-api` for reads and
 `ingestion-service` for connecting a bank and triggering a sync. This is a
 simplification — a real system would put an API gateway in front so the browser
-sees one origin. For v1 both services enable CORS for `localhost:3000`, and the
-gateway is noted as deferred work in [`08-decisions.md`](08-decisions.md).
+sees one origin. For v1 each service the browser calls enables CORS for the frontend.
+Today that is only `query-api`; `ingestion-service` needs it once the connect flow
+exists. The gateway is noted as deferred work in [`08-decisions.md`](08-decisions.md).

@@ -1,7 +1,7 @@
 -- Single Postgres instance, two logical schemas.
 -- Mounted into postgres via /docker-entrypoint-initdb.d so tables exist before
--- any service connects. (Docs describe Flyway; init.sql is the simpler runnable
--- equivalent for the local demo.)
+-- any service connects. It only runs on an empty volume: after changing it, run
+-- `docker compose down -v` (this deletes local data).
 
 CREATE SCHEMA IF NOT EXISTS write_model;
 CREATE SCHEMA IF NOT EXISTS read_model;

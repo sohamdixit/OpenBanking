@@ -2,31 +2,47 @@ import React, { useEffect, useState } from 'react';
 import { api, formatMoney } from '../api.js';
 
 export default function Transactions() {
-  const [data, setData] = useState({ items: [], hasMore: false, page: 0 });
+  const [data, setData] = useState({ items: [], hasMore: false });
   const [categories, setCategories] = useState([]);
-  const [page, setPage] = useState(0);
-  const [status, setStatus] = useState('');
-  const [search, setSearch] = useState('');
+  const [searchText, setSearchText] = useState('');
+  // Everything that defines the current request. Changing it is the only way to load.
+  const [query, setQuery] = useState({ page: 0, status: '', search: '' });
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     api.categories().then(setCategories).catch(() => setCategories([]));
   }, []);
 
-  function load() {
+  useEffect(() => {
+    let active = true;
     setLoading(true);
-    const params = { page, size: 50 };
-    if (status) params.status = status;
-    if (search) params.search = search;
+    setError('');
+    const params = { page: query.page, size: 50 };
+    if (query.status) params.status = query.status;
+    if (query.search) params.search = query.search;
     api.transactions(params)
-      .then(setData)
-      .finally(() => setLoading(false));
-  }
+      .then((d) => active && setData(d))
+      .catch(() => {
+        if (!active) return;
+        setData({ items: [], hasMore: false });
+        setError('Could not load transactions. Is query-api running?');
+      })
+      .finally(() => active && setLoading(false));
+    return () => { active = false; };
+  }, [query]);
 
-  useEffect(load, [page, status]);
+  const applySearch = () => setQuery((q) => ({ ...q, page: 0, search: searchText }));
+  const goTo = (page) => setQuery((q) => ({ ...q, page }));
 
   async function changeCategory(dedupKey, category) {
-    await api.recategorize(dedupKey, category);
+    setError('');
+    try {
+      await api.recategorize(dedupKey, category);
+    } catch {
+      setError('Could not save the category.');
+      return;
+    }
     setData((d) => ({
       ...d,
       items: d.items.map((it) =>
@@ -40,27 +56,29 @@ export default function Transactions() {
       <div className="controls">
         <input
           placeholder="Search description or merchant…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && (setPage(0), load())}
+          value={searchText}
+          onChange={(e) => setSearchText(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && applySearch()}
           style={{ minWidth: 260 }}
         />
-        <select value={status} onChange={(e) => { setPage(0); setStatus(e.target.value); }}>
+        <select value={query.status} onChange={(e) => { const status = e.target.value; setQuery((q) => ({ ...q, page: 0, status })); }}>
           <option value="">All statuses</option>
           <option value="SETTLED">Settled</option>
           <option value="PENDING">Pending</option>
         </select>
-        <button className="btn" onClick={() => { setPage(0); load(); }}>Apply</button>
+        <button className="btn" onClick={applySearch}>Apply</button>
       </div>
 
       <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
         Pending transactions are shown but excluded from spend totals, because their amounts can still change.
       </p>
 
+      {error && <div className="banner">{error}</div>}
+
       {loading ? (
         <div className="empty">Loading…</div>
       ) : data.items.length === 0 ? (
-        <div className="empty">No transactions match.</div>
+        !error && <div className="empty">No transactions match.</div>
       ) : (
         <table>
           <thead>
@@ -96,9 +114,9 @@ export default function Transactions() {
       )}
 
       <div className="controls" style={{ marginTop: 16, justifyContent: 'flex-end' }}>
-        <button className="btn" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Prev</button>
-        <span className="muted">Page {page + 1}</span>
-        <button className="btn" disabled={!data.hasMore} onClick={() => setPage((p) => p + 1)}>Next</button>
+        <button className="btn" disabled={query.page === 0} onClick={() => goTo(query.page - 1)}>Prev</button>
+        <span className="muted">Page {query.page + 1}</span>
+        <button className="btn" disabled={!data.hasMore} onClick={() => goTo(query.page + 1)}>Next</button>
       </div>
     </div>
   );

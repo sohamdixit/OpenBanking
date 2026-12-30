@@ -14,7 +14,6 @@ function lastSynced(ts) {
 
 export default function Header({ tab, setTab }) {
   const [account, setAccount] = useState(null);
-  const [syncing, setSyncing] = useState(false);
 
   async function load() {
     try {
@@ -30,17 +29,6 @@ export default function Header({ tab, setTab }) {
     const id = setInterval(load, 30000);
     return () => clearInterval(id);
   }, []);
-
-  async function doSync() {
-    if (!account) return;
-    setSyncing(true);
-    try {
-      await api.sync(account.accountId);
-      await load();
-    } finally {
-      setTimeout(() => setSyncing(false), 1200);
-    }
-  }
 
   const consentDays = account?.consentExpiresAt
     ? Math.ceil((new Date(account.consentExpiresAt) - Date.now()) / 86400000)
@@ -58,9 +46,8 @@ export default function Header({ tab, setTab }) {
         <div className="sync">
           {account ? (
             <>
-              <span className={`dot ${syncing ? 'syncing' : ''}`} />
-              <span>{syncing ? 'Syncing…' : `Synced ${lastSynced(account.lastSyncedAt)}`}</span>
-              <button className="btn" onClick={doSync} disabled={syncing}>Sync now</button>
+              <span className="dot" />
+              <span>Synced {lastSynced(account.lastSyncedAt)}</span>
             </>
           ) : (
             <span>No account</span>

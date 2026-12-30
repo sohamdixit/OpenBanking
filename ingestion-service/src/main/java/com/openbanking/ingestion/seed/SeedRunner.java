@@ -1,10 +1,10 @@
 package com.openbanking.ingestion.seed;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.openbanking.common.TransactionEvent;
 import com.openbanking.common.TransactionPayload;
+import com.openbanking.ingestion.outbox.OutboxWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,7 +15,6 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
@@ -35,14 +34,14 @@ public class SeedRunner implements ApplicationRunner {
     private static final UUID ACCOUNT_ID = UUID.fromString("22222222-2222-2222-2222-222222222222");
 
     private final JdbcTemplate jdbc;
-    private final ObjectMapper mapper;
+    private final OutboxWriter outbox;
     private final boolean enabled;
 
-    public SeedRunner(JdbcTemplate jdbc, ObjectMapper mapper,
-                      org.springframework.core.env.Environment env) {
+    public SeedRunner(JdbcTemplate jdbc, OutboxWriter outbox,
+                      @Value("${app.seed.enabled}") boolean enabled) {
         this.jdbc = jdbc;
-        this.mapper = mapper;
-        this.enabled = Boolean.parseBoolean(env.getProperty("app.seed.enabled", "true"));
+        this.outbox = outbox;
+        this.enabled = enabled;
     }
 
     private record Merchant(String description, String merchantName, int baseMinor) {}
@@ -98,7 +97,7 @@ public class SeedRunner implements ApplicationRunner {
         seed();
     }
 
-    void seed() {
+    private void seed() {
         Instant now = Instant.now();
         OffsetDateTime consentExpires = OffsetDateTime.now(ZoneOffset.UTC).plusDays(90);
 
@@ -168,23 +167,8 @@ public class SeedRunner implements ApplicationRunner {
                 rawId, ACCOUNT_ID, dedupKey, "seed-" + seq, status, amountMinor,
                 OffsetDateTime.ofInstant(bookedAt, ZoneOffset.UTC), description, merchantName, payloadJson);
 
-        TransactionEvent event = new TransactionEvent(
-                UUID.randomUUID().toString(),
-                TransactionEvent.INGESTED,
-                1,
-                Instant.now(),
-                ACCOUNT_ID.toString(),
-                dedupKey,
+        outbox.ingested(ACCOUNT_ID, dedupKey,
                 new TransactionPayload(amountMinor, "GBP", bookedAt, description,
                         merchantName, null, status, null));
-
-        try {
-            String eventJson = mapper.writeValueAsString(event);
-            jdbc.update("INSERT INTO write_model.outbox (aggregate_id, event_type, payload) " +
-                            "VALUES (?, ?, ?::jsonb)",
-                    ACCOUNT_ID, TransactionEvent.INGESTED, eventJson);
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to serialise seed event", e);
-        }
     }
 }

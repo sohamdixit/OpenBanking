@@ -14,7 +14,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Pure function from event to projection row. The categorisation cascade:
+ * Turns an event into a projection row. The categorisation cascade:
  * manual override > merchant rule > provider category > UNCATEGORIZED.
  * Every write is an idempotent upsert keyed on dedup_key, which makes
  * at-least-once delivery and replay safe.
@@ -73,14 +73,12 @@ public class CategorizationService {
         }
 
         // 2. Merchant rules, lowest priority number wins.
-        String haystackMerchant = p.merchantName() == null ? "" : p.merchantName().toUpperCase();
-        String haystackDesc = p.description() == null ? "" : p.description().toUpperCase();
         List<Map<String, Object>> rules = jdbc.queryForList(
                 "SELECT pattern, match_type, category FROM read_model.merchant_rule ORDER BY priority ASC, id ASC");
         for (Map<String, Object> rule : rules) {
-            String pattern = String.valueOf(rule.get("pattern")).toUpperCase();
+            String pattern = String.valueOf(rule.get("pattern"));
             String type = String.valueOf(rule.get("match_type"));
-            if (matches(pattern, type, haystackMerchant) || matches(pattern, type, haystackDesc)) {
+            if (matches(pattern, type, p.merchantName()) || matches(pattern, type, p.description())) {
                 return new Decision(String.valueOf(rule.get("category")), "RULE");
             }
         }
@@ -94,12 +92,13 @@ public class CategorizationService {
         return new Decision("UNCATEGORIZED", "UNCATEGORIZED");
     }
 
+    /** All match types ignore case. */
     private boolean matches(String pattern, String type, String value) {
         if (value == null || value.isEmpty()) return false;
         return switch (type) {
-            case "EXACT" -> value.equals(pattern);
-            case "REGEX" -> Pattern.compile(pattern).matcher(value).find();
-            default -> value.contains(pattern); // CONTAINS
+            case "EXACT" -> value.equalsIgnoreCase(pattern);
+            case "REGEX" -> Pattern.compile(pattern, Pattern.CASE_INSENSITIVE).matcher(value).find();
+            default -> value.toUpperCase().contains(pattern.toUpperCase()); // CONTAINS
         };
     }
 }

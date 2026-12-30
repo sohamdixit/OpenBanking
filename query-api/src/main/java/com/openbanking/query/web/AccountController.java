@@ -5,6 +5,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.Timestamp;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,7 +27,7 @@ public class AccountController {
                         "       last_synced_at, consent_expires_at " +
                         "FROM read_model.account_summary ORDER BY display_name",
                 (rs, i) -> {
-                    java.util.HashMap<String, Object> m = new java.util.HashMap<>();
+                    Map<String, Object> m = new HashMap<>();
                     m.put("accountId", rs.getString("account_id"));
                     m.put("displayName", rs.getString("display_name"));
                     m.put("currency", rs.getString("currency").trim());
@@ -37,7 +39,7 @@ public class AccountController {
                 });
     }
 
-    private static String str(java.sql.Timestamp ts) {
+    private static String str(Timestamp ts) {
         return ts == null ? null : ts.toInstant().toString();
     }
 }

@@ -1,5 +1,7 @@
 # 04 — Ingestion
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 This is the hard part of the project. Kafka and CQRS are structure; this is where
 the actual problems are.
 
@@ -311,7 +313,7 @@ logging. Recorded as a deliberate scope limit in [`08-decisions.md`](08-decision
 ## 6. Rate limits and backoff
 
 TrueLayer rate-limits per client. Exceeding it degrades every account, not just the
-one being polled, so failure handling is per-connection, not per-request.
+one being polled, so a failure backs off the whole account, not a single request.
 
 ```
 delay = min(15 min * 2^(consecutive_failures - 1), 6 hours) ± 10% jitter
@@ -343,8 +345,9 @@ UI. Failing quietly forever is worse than failing visibly.
 
 ## 7. Manual sync
 
-The UI has a "sync now" button, because waiting 15 minutes to see whether the thing
-works is intolerable during development and unsatisfying in use.
+Planned alongside the scheduler: a "sync now" button in the UI, because waiting 15
+minutes to see whether the thing works is intolerable during development and
+unsatisfying in use.
 
 It sets `next_poll_at = now()` and returns immediately — it does **not** call
 TrueLayer inline. The scheduler picks it up within 60 seconds.

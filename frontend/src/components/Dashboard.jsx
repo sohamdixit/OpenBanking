@@ -12,22 +12,26 @@ export default function Dashboard() {
   const [byCategory, setByCategory] = useState([]);
   const [overTime, setOverTime] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    const to = new Date();
-    const from = new Date(Date.now() - days * 86400000);
+    setError(false);
+    // The API's `to` is exclusive, so ask up to tomorrow to include today.
+    const from = isoDate(1 - days);
+    const to = isoDate(1);
     const granularity = days <= 31 ? 'day' : 'week';
     Promise.all([
-      api.spendByCategory(isoDate(from), isoDate(to)),
-      api.spendOverTime(isoDate(from), isoDate(to), granularity),
+      api.spendByCategory(from, to),
+      api.spendOverTime(from, to, granularity),
     ])
       .then(([cat, time]) => {
         if (!active) return;
         setByCategory(cat);
         setOverTime(time);
       })
+      .catch(() => active && setError(true))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
   }, [days]);
@@ -48,9 +52,11 @@ export default function Dashboard() {
 
       {loading ? (
         <div className="empty">Loading…</div>
+      ) : error ? (
+        <div className="panel"><div className="empty">Could not load spending. Is query-api running?</div></div>
       ) : total === 0 ? (
         <div className="panel"><div className="empty">
-          No spend yet for this period. Once the first poll completes, charts appear here.
+          No spend yet for this period.
         </div></div>
       ) : (
         <>

@@ -1,5 +1,7 @@
 # 05 — Events and consumers
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 ## The topic
 
 | Property | Value | Why |
@@ -9,7 +11,7 @@
 | Replication factor | 1 | Single broker in Compose. Would be 3 in production. |
 | Key | `account_id` | See below |
 | Value format | JSON (Jackson) | See below |
-| Retention | 30 days | Kafka is transport, not the archive |
+| Retention | 7 days (Kafka default) | Kafka is transport, not the archive |
 
 ### Why the key is `account_id`
 
@@ -39,7 +41,7 @@ repo, a shared Java record in the `common` module gives compile-time safety alre
 This is a deliberate trade, recorded in [`08-decisions.md`](08-decisions.md), and
 the migration path is real: the events carry a `schemaVersion` field from day one.
 
-### Why 30-day retention — and where the archive really is
+### Where the archive really is
 
 Kafka is **not** the source of truth. `write_model.raw_transaction` is. Kafka is
 the transport between two services.
@@ -133,7 +135,7 @@ sequenceDiagram
 publishing the same row. `LIMIT 100` bounds how much a single tick can hold locks
 for.
 
-Published rows are deleted after 7 days by a nightly job — retained briefly so that
+Planned: a nightly job deletes published rows after 7 days — retained briefly so that
 "was this event actually published?" is answerable during debugging.
 
 ---
@@ -166,7 +168,7 @@ sequenceDiagram
                     C->>C: source = RULE
                 else No rule matched
                     alt providerCategory present
-                        C->>C: category = mapped provider category, source = PROVIDER
+                        C->>C: category = providerCategory, source = PROVIDER
                     else
                         C->>C: category = UNCATEGORIZED, source = UNCATEGORIZED
                     end
@@ -195,6 +197,9 @@ Offsets are committed **after** the database write, not before. A crash in betwe
 means redelivery — which is harmless — whereas the reverse ordering would silently
 drop an event.
 
+An event that keeps failing is retried a few times, then logged and skipped so it does
+not block the partition. Once the cause is fixed, a replay recovers it.
+
 ### The categorisation cascade
 
 ```mermaid
@@ -204,7 +209,7 @@ flowchart TB
     B -->|No| D{Merchant rule matches?}
     D -->|Yes| E["category = rule.category<br/>source = RULE"]
     D -->|No| F{TrueLayer supplied<br/>a category?}
-    F -->|Yes| G["category = mapped<br/>source = PROVIDER"]
+    F -->|Yes| G["category = providerCategory<br/>source = PROVIDER"]
     F -->|No| H["category = UNCATEGORIZED<br/>source = UNCATEGORIZED"]
 
     style C fill:#22543d,color:#fff
@@ -271,8 +276,9 @@ user ever made — a silent, infuriating data loss bug.
 
 ## Replay
 
-The feature that justifies Kafka being in this system at all. If it does not work,
-the honest move is to delete Kafka and use a database table.
+Rebuilds the projection from `raw_transaction`, which keeps the full history. The
+events travel through the outbox and Kafka like any others, so replay uses the same
+path as normal ingestion.
 
 ```mermaid
 sequenceDiagram
@@ -289,13 +295,12 @@ sequenceDiagram
     Dev->>RM: TRUNCATE categorized_transaction
     Note over RM: merchant_rule and category_override<br/>are NOT truncated.
 
-    Dev->>ING: POST /admin/replay {accountId, from, to}
-    ING->>WM: SELECT * FROM raw_transaction<br/>WHERE account_id = ? AND booked_at BETWEEN ?<br/>ORDER BY first_seen_at
+    Dev->>ING: POST /admin/replay<br/>{accountId, from?, to?}
+    ING->>WM: SELECT * FROM raw_transaction<br/>WHERE account_id = ?<br/>AND status is not DROPPED<br/>AND booked_at in [from, to)<br/>ORDER BY first_seen_at
     WM-->>ING: Historical rows
 
-    loop for each row, in original order
-        ING->>K: Publish TransactionEvent (same dedup_key)
-    end
+    ING->>WM: INSERT outbox row per transaction<br/>(same dedup_key, original order)
+    WM->>K: Outbox poller publishes
 
     K->>CAT: Deliver
     CAT->>RM: Re-apply overrides, re-match rules, upsert
@@ -311,6 +316,6 @@ Three properties make this safe:
    result — it is not required to clear the table, just faster.
 3. **Overrides survive**, because they live outside the projection.
 
-The truncate-and-replay path is an integration test, not a manual procedure. The
-test asserts the rebuilt projection is byte-identical to the original — which is the
-only way to know the claim is still true six months from now.
+Planned: an integration test for truncate-and-replay. It should assert the rebuilt
+projection matches the original in everything except `id` and `projected_at`, which are
+regenerated on insert.

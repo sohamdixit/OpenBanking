@@ -11,10 +11,6 @@ import java.util.List;
 @RequestMapping("/api")
 public class CategoryController {
 
-    private static final List<String> BASE = List.of(
-            "Groceries", "Transport", "Shopping", "Eating Out", "Entertainment",
-            "Bills", "Health", "Income", "UNCATEGORIZED");
-
     private final JdbcTemplate jdbc;
 
     public CategoryController(JdbcTemplate jdbc) {
@@ -23,10 +19,8 @@ public class CategoryController {
 
     @GetMapping("/categories")
     public List<String> categories() {
-        List<String> fromRules = jdbc.queryForList(
-                "SELECT DISTINCT category FROM read_model.merchant_rule ORDER BY category", String.class);
-        java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>(BASE);
-        all.addAll(fromRules);
-        return new java.util.ArrayList<>(all);
+        return jdbc.queryForList(
+                "SELECT category FROM read_model.merchant_rule " +
+                        "UNION SELECT 'UNCATEGORIZED' ORDER BY category", String.class);
     }
 }

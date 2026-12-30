@@ -1,7 +1,10 @@
 package com.openbanking.query.web;
 
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -10,6 +13,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,8 +32,8 @@ public class TransactionController {
 
     @GetMapping("/transactions")
     public Map<String, Object> list(
-            @RequestParam(required = false) String from,
-            @RequestParam(required = false) String to,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to,
             @RequestParam(required = false) List<String> category,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String search,
@@ -41,13 +46,13 @@ public class TransactionController {
                         "FROM read_model.categorized_transaction WHERE 1=1");
         List<Object> args = new ArrayList<>();
 
-        if (from != null && !from.isBlank()) {
-            sql.append(" AND booked_at >= ?::timestamptz");
-            args.add(from.length() == 10 ? from + "T00:00:00Z" : from);
+        if (from != null) {
+            sql.append(" AND booked_at >= ?");
+            args.add(from.atStartOfDay().atOffset(ZoneOffset.UTC));
         }
-        if (to != null && !to.isBlank()) {
-            sql.append(" AND booked_at < ?::timestamptz");
-            args.add(to.length() == 10 ? to + "T00:00:00Z" : to);
+        if (to != null) {
+            sql.append(" AND booked_at < ?");
+            args.add(to.atStartOfDay().atOffset(ZoneOffset.UTC));
         }
         if (category != null && !category.isEmpty()) {
             sql.append(" AND category IN (")
@@ -97,18 +102,22 @@ public class TransactionController {
     }
 
     @PatchMapping("/transactions/{dedupKey}/category")
+    @Transactional
     public ResponseEntity<Void> recategorize(@PathVariable String dedupKey,
                                              @RequestBody Map<String, String> body) {
         String category = body.get("category");
         if (category == null || category.isBlank()) {
             return ResponseEntity.badRequest().build();
         }
+        int updated = jdbc.update("UPDATE read_model.categorized_transaction " +
+                        "SET category = ?, category_source = 'MANUAL', projected_at = now() WHERE dedup_key = ?",
+                category, dedupKey);
+        if (updated == 0) {
+            return ResponseEntity.notFound().build();
+        }
         jdbc.update("INSERT INTO read_model.category_override (dedup_key, category) VALUES (?, ?) " +
                         "ON CONFLICT (dedup_key) DO UPDATE SET category = EXCLUDED.category, created_at = now()",
                 dedupKey, category);
-        jdbc.update("UPDATE read_model.categorized_transaction " +
-                        "SET category = ?, category_source = 'MANUAL', projected_at = now() WHERE dedup_key = ?",
-                category, dedupKey);
         return ResponseEntity.ok().build();
     }
 }

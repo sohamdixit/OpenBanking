@@ -12,7 +12,7 @@ too often.
 
 ## In one sentence
 
-Poll TrueLayer for new transactions → write them to an append-only store → publish
+Poll TrueLayer for new transactions → write them to a raw store → publish
 them as events through Kafka → categorise them → project them into a read model →
 serve a dashboard from that read model.
 
@@ -20,21 +20,48 @@ serve a dashboard from that read model.
 
 | Layer | Choice |
 | --- | --- |
-| Bank connectivity | TrueLayer Data API (sandbox first) |
+| Bank connectivity | TrueLayer Data API, sandbox first (planned) |
 | Backend | Java 21, Spring Boot 3, Gradle multi-module |
 | Messaging | Apache Kafka (self-hosted via Docker Compose) |
 | Storage | PostgreSQL — separate schemas for write side and read side |
 | Frontend | React + Recharts |
 | Local dev | Docker Compose |
-| Testing | JUnit 5, Testcontainers (Postgres + Kafka), WireMock (TrueLayer) |
+| Testing | JUnit 5, Testcontainers (Postgres + Kafka), WireMock (TrueLayer) (planned) |
 
 Three deployable services: `ingestion-service`, `categorization-service`,
 `query-api`.
 
 ## Status
 
-**Pre-build.** The architecture is being written down first, in full, so that every
-part is understood before any code is committed. No application code exists yet.
+**Runnable demo on seeded data.** The pipeline works end to end, from the raw store
+through Kafka to the dashboard. The bank connection is not built yet, so
+`ingestion-service` loads fixture transactions instead.
+
+| Built | Planned |
+| --- | --- |
+| Seeded transactions (75 days) | TrueLayer connect flow, tokens and consent expiry |
+| Transactional outbox and Kafka publishing | Scheduled polling, deduplication, backoff, manual sync |
+| Rule-based categorisation with manual overrides | Pending-to-settled matching |
+| Replay from `raw_transaction` | Outbox cleanup, custom metrics, structured logs |
+| Query API and dashboard | Automated tests |
+
+The docs below describe the target design, including the planned parts.
+
+## Run it
+
+Requires Docker.
+
+```bash
+docker compose up -d --build
+```
+
+| URL | What |
+| --- | --- |
+| http://localhost:3001 | Dashboard |
+| http://localhost:8080/api/accounts | `query-api` |
+| http://localhost:8090 | kafka-ui |
+
+More in [`docs/07-local-dev.md`](docs/07-local-dev.md).
 
 ## How to read these docs
 

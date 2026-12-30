@@ -1,11 +1,15 @@
 # 07 — Local development
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 ## Repository layout
 
 ```
 OpenBanking/
 ├── docs/
+├── infra/postgres/init.sql      # creates both schemas and the merchant rules
 ├── docker-compose.yml
+├── Dockerfile                   # shared by the three services
 ├── .env.example
 ├── settings.gradle.kts
 ├── build.gradle.kts
@@ -39,7 +43,7 @@ flowchart TB
         ING["ingestion-service :8081"]
         CAT["categorization-service :8082"]
         API["query-api :8080"]
-        FE["frontend :3000"]
+        FE["frontend :3001"]
     end
 
     ING --> PG
@@ -59,20 +63,29 @@ Kafka has been heading for several versions.
 difference between debugging the pipeline and guessing at it.
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
+The dashboard is at http://localhost:3001. Kafka is only reachable from inside Compose,
+so run the services there too. For frontend work, `npm run dev` in `frontend/` serves on
+port 3000 against the Compose backend.
+
+`init.sql` only runs on an empty volume. After changing it, run `docker compose down -v`
+to start again; this deletes local data.
+
 Health check order matters: application services must wait for Postgres and Kafka
-to be genuinely ready, not merely started. Use `depends_on` with `condition:
-service_healthy` and real healthchecks, otherwise the services crash-loop on first
+to be genuinely ready, not merely started. Compose uses `depends_on` with `condition:
+service_healthy` and real healthchecks; without them the services crash-loop on first
 boot and it looks like a bug in the code.
 
 ---
 
 ## Configuration
 
-Everything through environment variables. `.env` is gitignored; `.env.example` is
-committed with placeholder values.
+Everything through environment variables, all optional today. `.env` is gitignored;
+[`.env.example`](../.env.example) lists the ones in use.
+
+The TrueLayer connection will add:
 
 ```bash
 TRUELAYER_CLIENT_ID=sandbox-yourapp-xxxx
@@ -81,12 +94,6 @@ TRUELAYER_ENVIRONMENT=sandbox            # sandbox | live
 TRUELAYER_REDIRECT_URI=http://localhost:3000/callback
 
 TOKEN_ENCRYPTION_KEY=                    # base64, 32 bytes
-
-POSTGRES_URL=jdbc:postgresql://postgres:5432/openbanking
-POSTGRES_USER=openbanking
-POSTGRES_PASSWORD=
-
-KAFKA_BOOTSTRAP_SERVERS=kafka:9092
 
 POLL_INTERVAL_ACTIVE=PT15M
 POLL_INTERVAL_DORMANT=PT6H
@@ -131,6 +138,8 @@ enough to build and demonstrate everything.
 
 ## Testing
 
+**Planned: there are no automated tests yet.**
+
 Testing is where a portfolio repo either looks professional or does not, and it is
 cheap here relative to how much it is worth.
 
@@ -154,7 +163,7 @@ one is a claim in these docs made verifiable:
 3. **Failed publish does not lose the event.** Kill Kafka, poll, restore Kafka,
    assert the outbox drains.
 4. **Replay reproduces the projection exactly.** Snapshot the read model, truncate,
-   replay, assert identical.
+   replay, assert identical apart from `id` and `projected_at`.
 5. **Replay preserves manual overrides.** Override a category, replay, assert it
    survived.
 6. **Expired consent stops polling** rather than retrying forever.
@@ -174,18 +183,18 @@ are all otherwise untestable without sleeping in tests.
 
 ## Running without a bank
 
-For frontend work and demos, a seed profile loads fixture transactions directly
-into `raw_transaction` and publishes them through the normal outbox path. The whole
+For frontend work and demos, `SEED_ENABLED=true` (the default) loads fixture
+transactions directly into `raw_transaction` and publishes them through the normal outbox path. The whole
 pipeline runs with no TrueLayer connection at all.
 
-Worth having early: it decouples frontend progress from sandbox availability, and
+The seed only runs when the account has no transactions. It decouples frontend progress from sandbox availability, and
 makes the demo reproducible.
 
 ---
 
 ## Observability
 
-Enough to debug the pipeline, not more:
+Enough to debug the pipeline, not more. Only Actuator is in place today:
 
 - **Spring Actuator** health endpoints on all three services.
 - **Structured JSON logging** with the `accountId` in the MDC, so one account's

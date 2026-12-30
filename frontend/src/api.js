@@ -1,22 +1,21 @@
 const QUERY_API = 'http://localhost:8080';
-const INGEST_API = 'http://localhost:8081';
 
-async function get(base, path) {
-  const res = await fetch(base + path);
+async function get(path) {
+  const res = await fetch(QUERY_API + path);
   if (!res.ok) throw new Error(`${path} -> ${res.status}`);
   return res.json();
 }
 
 export const api = {
-  accounts: () => get(QUERY_API, '/api/accounts'),
-  categories: () => get(QUERY_API, '/api/categories'),
+  accounts: () => get('/api/accounts'),
+  categories: () => get('/api/categories'),
   spendByCategory: (from, to) =>
-    get(QUERY_API, `/api/analytics/spend-by-category?from=${from}&to=${to}`),
+    get(`/api/analytics/spend-by-category?from=${from}&to=${to}`),
   spendOverTime: (from, to, granularity) =>
-    get(QUERY_API, `/api/analytics/spend-over-time?from=${from}&to=${to}&granularity=${granularity}`),
+    get(`/api/analytics/spend-over-time?from=${from}&to=${to}&granularity=${granularity}`),
   transactions: (params) => {
     const q = new URLSearchParams(params).toString();
-    return get(QUERY_API, `/api/transactions?${q}`);
+    return get(`/api/transactions?${q}`);
   },
   recategorize: async (dedupKey, category) => {
     const res = await fetch(
@@ -28,10 +27,6 @@ export const api = {
       }
     );
     if (!res.ok) throw new Error('recategorize failed');
-  },
-  sync: async (accountId) => {
-    const res = await fetch(`${INGEST_API}/accounts/${accountId}/sync`, { method: 'POST' });
-    if (!res.ok) throw new Error('sync failed');
   },
 };
 
@@ -45,6 +40,7 @@ export function formatMoney(minor, currency = 'GBP') {
   })}`;
 }
 
-export function isoDate(d) {
-  return d.toISOString().slice(0, 10);
+/** UTC date, offset from today: 0 is today, 1 is tomorrow. */
+export function isoDate(offsetDays) {
+  return new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
 }

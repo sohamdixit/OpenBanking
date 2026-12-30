@@ -1,5 +1,7 @@
 # 01 — Overview
 
+> This is the target design. For what exists today, see [Status](../README.md#status).
+
 ## What this is
 
 A single-user personal finance aggregator. You connect your real bank account
@@ -100,7 +102,7 @@ keep:
 All of that is specified in [`04-ingestion.md`](04-ingestion.md).
 
 A consequence for the UI: the data is **not live**. The frontend must show a
-"last synced at HH:MM" indicator so the user understands what they are looking at.
+"last synced" indicator so the user understands what they are looking at.
 
 ## Scope decisions
 
@@ -145,10 +147,11 @@ PISP side of PSD2 entirely.
 3. Re-running ingestion never creates a duplicate.
 4. A transaction that moves from pending to settled updates in place rather than
    appearing twice.
-5. The read model can be dropped and fully rebuilt by replaying the event log.
+5. The transaction projection can be dropped and fully rebuilt by replaying
+   `raw_transaction`.
 6. The dashboard shows spend by category and spend over time, with an accurate
    last-synced timestamp.
 7. `docker compose up` brings the whole thing up on a clean machine.
 
-Point 5 is the one that justifies Kafka being here at all. See
+Point 5 is why the raw store keeps everything. See
 [`02-architecture.md`](02-architecture.md).

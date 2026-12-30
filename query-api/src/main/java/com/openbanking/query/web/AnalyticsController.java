@@ -1,25 +1,32 @@
 package com.openbanking.query.web;
 
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.time.Instant;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+/** Dates are UTC: from is inclusive, to is exclusive. Defaults to the last 30 days including today. */
 @RestController
 @RequestMapping("/api/analytics")
 public class AnalyticsController {
+
+    private static final String SETTLED_SPEND =
+            "FROM read_model.categorized_transaction " +
+                    "WHERE booked_at >= ? AND booked_at < ? AND amount_minor < 0 AND status = 'SETTLED' ";
 
     private final JdbcTemplate jdbc;
 
@@ -29,13 +36,12 @@ public class AnalyticsController {
 
     @GetMapping("/spend-by-category")
     public List<Map<String, Object>> spendByCategory(
-            @RequestParam(required = false) String from,
-            @RequestParam(required = false) String to) {
-        OffsetDateTime[] range = range(from, to);
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to) {
+        Range range = Range.of(from, to);
         return jdbc.query(
                 "SELECT category, SUM(-amount_minor) AS total_minor, COUNT(*) AS txn_count " +
-                        "FROM read_model.categorized_transaction " +
-                        "WHERE booked_at >= ? AND booked_at < ? AND amount_minor < 0 AND status = 'SETTLED' " +
+                        SETTLED_SPEND +
                         "GROUP BY category ORDER BY total_minor DESC",
                 (rs, i) -> {
                     Map<String, Object> m = new HashMap<>();
@@ -43,77 +49,60 @@ public class AnalyticsController {
                     m.put("totalMinor", rs.getLong("total_minor"));
                     m.put("txnCount", rs.getInt("txn_count"));
                     return m;
-                }, range[0], range[1]);
+                }, range.start(), range.end());
     }
 
     @GetMapping("/spend-over-time")
     public List<Map<String, Object>> spendOverTime(
-            @RequestParam(required = false) String from,
-            @RequestParam(required = false) String to,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "day") String granularity) {
-        String g = switch (granularity) {
-            case "week", "month", "day" -> granularity;
-            default -> "day";
-        };
-        OffsetDateTime[] range = range(from, to);
-
-        Map<String, Long> byBucket = new HashMap<>();
-        jdbc.query(
-                "SELECT date_trunc('" + g + "', booked_at) AS bucket, SUM(-amount_minor) AS total " +
-                        "FROM read_model.categorized_transaction " +
-                        "WHERE booked_at >= ? AND booked_at < ? AND amount_minor < 0 AND status = 'SETTLED' " +
-                        "GROUP BY bucket ORDER BY bucket",
-                rs -> {
-                    OffsetDateTime b = rs.getTimestamp("bucket").toInstant().atOffset(ZoneOffset.UTC);
-                    byBucket.put(b.toLocalDate().toString(), rs.getLong("total"));
-                }, range[0], range[1]);
-
-        // Zero-fill so the chart does not imply missing data where nothing was spent.
-        ChronoUnit step = switch (g) {
+        Range range = Range.of(from, to);
+        ChronoUnit step = switch (granularity) {
             case "week" -> ChronoUnit.WEEKS;
             case "month" -> ChronoUnit.MONTHS;
             default -> ChronoUnit.DAYS;
         };
+        String unit = switch (step) {
+            case WEEKS -> "week";
+            case MONTHS -> "month";
+            default -> "day";
+        };
+
+        // Bucket in UTC explicitly: date_trunc on a timestamptz uses the session time zone.
+        Map<LocalDate, Long> totals = new HashMap<>();
+        jdbc.query(
+                "SELECT date_trunc('" + unit + "', booked_at AT TIME ZONE 'UTC')::date AS bucket, " +
+                        "SUM(-amount_minor) AS total " + SETTLED_SPEND + "GROUP BY bucket",
+                rs -> {
+                    totals.put(rs.getObject("bucket", LocalDate.class), rs.getLong("total"));
+                }, range.start(), range.end());
+
+        // Zero-fill so the chart does not imply missing data where nothing was spent.
+        LocalDate first = switch (step) {
+            case WEEKS -> range.from().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case MONTHS -> range.from().withDayOfMonth(1);
+            default -> range.from();
+        };
         List<Map<String, Object>> out = new ArrayList<>();
-        LocalDate cursor = truncate(range[0].toLocalDate(), g);
-        LocalDate end = range[1].toLocalDate();
-        Map<String, Long> ordered = new LinkedHashMap<>();
-        while (!cursor.isAfter(end)) {
-            String key = cursor.toString();
-            ordered.put(key, byBucket.getOrDefault(key, 0L));
-            cursor = cursor.plus(1, step);
+        for (LocalDate d = first; d.isBefore(range.to()); d = d.plus(1, step)) {
+            out.add(Map.of("period", d.toString(), "totalMinor", totals.getOrDefault(d, 0L)));
         }
-        ordered.forEach((period, total) -> {
-            Map<String, Object> m = new HashMap<>();
-            m.put("period", period);
-            m.put("totalMinor", total);
-            out.add(m);
-        });
         return out;
     }
 
-    private LocalDate truncate(LocalDate d, String g) {
-        return switch (g) {
-            case "week" -> d.minusDays((d.getDayOfWeek().getValue() + 6) % 7); // Monday start
-            case "month" -> d.withDayOfMonth(1);
-            default -> d;
-        };
-    }
-
-    private OffsetDateTime[] range(String from, String to) {
-        OffsetDateTime end = (to == null || to.isBlank())
-                ? OffsetDateTime.now(ZoneOffset.UTC)
-                : parse(to);
-        OffsetDateTime start = (from == null || from.isBlank())
-                ? end.minusDays(30)
-                : parse(from);
-        return new OffsetDateTime[]{start, end};
-    }
-
-    private OffsetDateTime parse(String s) {
-        if (s.length() == 10) {
-            return LocalDate.parse(s).atStartOfDay().atOffset(ZoneOffset.UTC);
+    private record Range(LocalDate from, LocalDate to) {
+        static Range of(LocalDate from, LocalDate to) {
+            LocalDate end = to != null ? to : LocalDate.now(ZoneOffset.UTC).plusDays(1);
+            return new Range(from != null ? from : end.minusDays(30), end);
         }
-        return Instant.parse(s).atOffset(ZoneOffset.UTC);
+
+        OffsetDateTime start() {
+            return from.atStartOfDay().atOffset(ZoneOffset.UTC);
+        }
+
+        OffsetDateTime end() {
+            return to.atStartOfDay().atOffset(ZoneOffset.UTC);
+        }
     }
 }

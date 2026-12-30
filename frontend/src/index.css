@@ -52,8 +52,6 @@ nav button.active { background: var(--accent); border-color: var(--accent); colo
   font-size: 13px; color: var(--muted);
 }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
-.dot.syncing { background: var(--warn); animation: pulse 1s infinite; }
-@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
 
 .banner {
   background: rgba(214,158,46,.12);

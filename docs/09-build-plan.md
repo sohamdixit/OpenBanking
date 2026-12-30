@@ -1,5 +1,9 @@
 # 09 — Build plan
 
+> The demo was built ahead of this order: stages 1, 4, 5, 6 and 8 run on seeded data,
+> without their tests. Stages 0, 2, 3 and 7 need TrueLayer and are not started. See
+> [Status](../README.md#status).
+
 Ordered so that something works end to end early, and the riskiest unknown is
 resolved before anything is built on top of it.
 
@@ -20,8 +24,8 @@ flowchart LR
     style S8 fill:#22543d,color:#fff
 ```
 
-Amber steps are the ones carrying real risk. Green is the one that retroactively
-justifies the architecture.
+Amber steps are the ones carrying real risk. Green is the one that proves the read
+model really is disposable.
 
 ---
 
@@ -58,8 +62,8 @@ the docs.
 ## Stage 1 — Skeleton and Compose
 
 Gradle multi-module: `common`, three services, all returning healthy. Compose
-brings up Postgres, Kafka, kafka-ui and the three services. Flyway migrations
-create both schemas.
+brings up Postgres, Kafka, kafka-ui and the three services. `init.sql` creates both
+schemas.
 
 **Done when:** `docker compose up` on a clean checkout gives three healthy
 actuator endpoints and kafka-ui loads.
@@ -101,7 +105,8 @@ At this point there is no Kafka and no UI. That is fine: the hard part is workin
 ## Stage 4 — Outbox and Kafka
 
 Outbox rows written in the same transaction as raw rows. Outbox poller publishing
-to the `transactions` topic. Kafka and topic configured in Compose.
+to the `transactions` topic. Kafka runs in Compose; `ingestion-service` declares the
+topic.
 
 **Done when:** events are visible in kafka-ui as transactions are ingested, and
 only changed transactions produce events — the overlap must not flood the topic.
@@ -159,11 +164,12 @@ later.
 **Done when:** the read model can be truncated and fully rebuilt with no TrueLayer
 calls, manual overrides intact.
 
-**Test:** snapshot the projection, truncate, replay, assert identical. Then
+**Test:** snapshot the projection, truncate, replay, assert identical apart from `id`
+and `projected_at`. Then
 override a category, replay again, assert the override survived.
 
-**This stage is not optional.** ADR-003 justifies Kafka's presence entirely on
-replay. If replay is never built, the honest thing is to remove Kafka — so build it.
+**This stage is not optional.** ADR-005 calls the projection disposable. That is only
+true if replay works.
 
 ---
 
@@ -173,7 +179,6 @@ replay. If replay is never built, the honest thing is to remove Kafka — so bui
   because silent expiry is the worst failure mode in the product
 - Empty and error states throughout
 - Metrics: duplicates skipped, settle match rate, `UNCATEGORIZED` rate
-- Seed profile for demoing with no bank connection
 - README with screenshots
 - Optional: `kind`-runnable K8s manifests, so the deployment claim is true
 
@@ -192,8 +197,8 @@ worth more than perfect correctness in a system nobody can see. Duplicate pendin
 rows are a visible, explainable, temporary flaw.
 
 **Why replay last:** it needs the full pipeline to exist before it can be
-demonstrated — but it is the stage that makes the architecture defensible, so it
-should not slip.
+demonstrated — but it is what makes the write/read split worth having, so it should not
+slip.
 
 ---
 

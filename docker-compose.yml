@@ -111,7 +111,6 @@ services:
       - "3001:80"
     depends_on:
       - query-api
-      - ingestion-service
 
 volumes:
   pgdata:

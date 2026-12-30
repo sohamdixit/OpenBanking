@@ -1,14 +1,18 @@
 package com.openbanking.ingestion.web;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.openbanking.common.TransactionEvent;
 import com.openbanking.common.TransactionPayload;
+import com.openbanking.ingestion.outbox.OutboxWriter;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -20,46 +24,56 @@ import java.util.UUID;
 @RestController
 public class AdminReplayController {
 
-    private final JdbcTemplate jdbc;
-    private final ObjectMapper mapper;
+    /** from is inclusive, to is exclusive; both are optional UTC dates. */
+    public record ReplayRequest(UUID accountId, LocalDate from, LocalDate to) {}
 
-    public AdminReplayController(JdbcTemplate jdbc, ObjectMapper mapper) {
+    private record Row(String dedupKey, TransactionPayload payload) {}
+
+    private final JdbcTemplate jdbc;
+    private final OutboxWriter outbox;
+
+    public AdminReplayController(JdbcTemplate jdbc, OutboxWriter outbox) {
         this.jdbc = jdbc;
-        this.mapper = mapper;
+        this.outbox = outbox;
     }
 
     @PostMapping("/admin/replay")
-    public Map<String, Object> replay(@RequestBody Map<String, String> body) throws Exception {
-        String accountId = body.get("accountId");
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT account_id, dedup_key, amount_minor, currency, booked_at, description, " +
-                        "       merchant_name, provider_category, status " +
-                        "FROM write_model.raw_transaction WHERE account_id = ? ORDER BY first_seen_at",
-                UUID.fromString(accountId));
-
-        int published = 0;
-        for (Map<String, Object> r : rows) {
-            TransactionEvent event = new TransactionEvent(
-                    UUID.randomUUID().toString(),
-                    TransactionEvent.INGESTED,
-                    1,
-                    Instant.now(),
-                    String.valueOf(r.get("account_id")),
-                    String.valueOf(r.get("dedup_key")),
-                    new TransactionPayload(
-                            ((Number) r.get("amount_minor")).longValue(),
-                            String.valueOf(r.get("currency")).trim(),
-                            ((java.sql.Timestamp) r.get("booked_at")).toInstant(),
-                            String.valueOf(r.get("description")),
-                            (String) r.get("merchant_name"),
-                            (String) r.get("provider_category"),
-                            String.valueOf(r.get("status")),
-                            null));
-            String json = mapper.writeValueAsString(event);
-            jdbc.update("INSERT INTO write_model.outbox (aggregate_id, event_type, payload) VALUES (?, ?, ?::jsonb)",
-                    UUID.fromString(accountId), TransactionEvent.INGESTED, json);
-            published++;
+    @Transactional
+    public Map<String, Object> replay(@RequestBody ReplayRequest request) {
+        if (request.accountId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "accountId is required");
         }
-        return Map.of("republished", published);
+
+        // DROPPED rows are not in the read model, so replaying them would bring them back.
+        StringBuilder sql = new StringBuilder(
+                "SELECT dedup_key, amount_minor, currency, booked_at, description, " +
+                        "       merchant_name, provider_category, status " +
+                        "FROM write_model.raw_transaction WHERE account_id = ? AND status <> 'DROPPED'");
+        List<Object> args = new ArrayList<>();
+        args.add(request.accountId());
+        if (request.from() != null) {
+            sql.append(" AND booked_at >= ?");
+            args.add(request.from().atStartOfDay().atOffset(ZoneOffset.UTC));
+        }
+        if (request.to() != null) {
+            sql.append(" AND booked_at < ?");
+            args.add(request.to().atStartOfDay().atOffset(ZoneOffset.UTC));
+        }
+        sql.append(" ORDER BY first_seen_at, booked_at");
+
+        List<Row> rows = jdbc.query(sql.toString(), (rs, i) -> new Row(
+                rs.getString("dedup_key"),
+                new TransactionPayload(
+                        rs.getLong("amount_minor"),
+                        rs.getString("currency"),
+                        rs.getTimestamp("booked_at").toInstant(),
+                        rs.getString("description"),
+                        rs.getString("merchant_name"),
+                        rs.getString("provider_category"),
+                        rs.getString("status"),
+                        null)), args.toArray());
+
+        rows.forEach(row -> outbox.ingested(request.accountId(), row.dedupKey(), row.payload()));
+        return Map.of("republished", rows.size());
     }
 }
