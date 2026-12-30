@@ -1,0 +1,26 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: ingestion-service
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/openbanking}
+    username: ${POSTGRES_USER:openbanking}
+    password: ${POSTGRES_PASSWORD:openbanking}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+app:
+  topic: transactions
+  seed:
+    enabled: ${SEED_ENABLED:true}

@@ -1,0 +1,43 @@
+package com.openbanking.query.web;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api")
+public class AccountController {
+
+    private final JdbcTemplate jdbc;
+
+    public AccountController(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @GetMapping("/accounts")
+    public List<Map<String, Object>> accounts() {
+        return jdbc.query(
+                "SELECT account_id, display_name, currency, connection_status, cadence_tier, " +
+                        "       last_synced_at, consent_expires_at " +
+                        "FROM read_model.account_summary ORDER BY display_name",
+                (rs, i) -> {
+                    java.util.HashMap<String, Object> m = new java.util.HashMap<>();
+                    m.put("accountId", rs.getString("account_id"));
+                    m.put("displayName", rs.getString("display_name"));
+                    m.put("currency", rs.getString("currency").trim());
+                    m.put("connectionStatus", rs.getString("connection_status"));
+                    m.put("cadenceTier", rs.getString("cadence_tier"));
+                    m.put("lastSyncedAt", str(rs.getTimestamp("last_synced_at")));
+                    m.put("consentExpiresAt", str(rs.getTimestamp("consent_expires_at")));
+                    return m;
+                });
+    }
+
+    private static String str(java.sql.Timestamp ts) {
+        return ts == null ? null : ts.toInstant().toString();
+    }
+}

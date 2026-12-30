@@ -1,0 +1,16 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: query-api
+  datasource:
+    url: ${POSTGRES_URL:jdbc:postgresql://localhost:5432/openbanking}
+    username: ${POSTGRES_USER:openbanking}
+    password: ${POSTGRES_PASSWORD:openbanking}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
