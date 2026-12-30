@@ -1,11 +1,11 @@
 # Open Banking Spend Tracker
 
-A personal finance app that collects bank transactions, sorts them into categories and
-shows where the money went. It is also a project for learning how to build an
-event-driven pipeline with Kafka.
+A spending tracker that a bank could offer its customers. It collects their transactions
+through Open Banking, sorts them into categories and shows where the money went.
 
-It currently runs on made-up transactions. Connecting a real bank through TrueLayer is
-the next step.
+This repo is a small working demo of that design. It runs on made-up transactions for one
+customer, and is not ready for real ones. The [build plan](docs/4-build-plan.md) lists what is
+missing.
 
 ## Run it
 
@@ -31,11 +31,11 @@ docker compose down -v
 
 | Built | Not built yet |
 | --- | --- |
-| About 75 days of sample transactions | Connecting a bank through TrueLayer |
-| Publishing through an outbox and Kafka | Scheduled polling and deduplication |
+| About 75 days of sample transactions | Connecting a bank through TrueLayer, and polling it |
+| Publishing through an outbox and Kafka | Customer logins |
 | Categories from rules, with manual corrections | Matching pending transactions to settled ones |
 | Replay, to rebuild categories from stored data | Automated tests |
-| Query API and dashboard | |
+| Query API and dashboard | Running more than one copy |
 
 ## Stack
 
@@ -51,13 +51,13 @@ Java 21, Spring Boot 3, Gradle, PostgreSQL 16, Kafka, React and Recharts.
 - **Settings:** all optional. Copy `.env.example` to `.env` to change them. Never commit
   `.env`.
 
-There is no login, so do not expose these services to the internet.
+There is no login, so do not expose these services to the internet or use real data.
 
 ## Docs
 
 Read them in this order:
 
-1. [Requirements](docs/1-requirements.md): what the app must do, and its limits
+1. [Requirements](docs/1-requirements.md): what a bank would need, at what scale
 2. [Decisions](docs/2-decisions.md): what was chosen to meet them, and why
-3. [Design](docs/3-design.md): how it works today
-4. [TrueLayer plan](docs/4-truelayer-plan.md): what comes next
+3. [Design](docs/3-design.md): how it works
+4. [Build plan](docs/4-build-plan.md): what must change before a bank could use it

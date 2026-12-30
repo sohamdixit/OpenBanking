@@ -1,30 +1,42 @@
 # 3. Design
 
-How the app works today, based on the [requirements](1-requirements.md) and
-[decisions](2-decisions.md). The [TrueLayer plan](4-truelayer-plan.md#target-architecture)
-shows where it is heading.
+How the system meets the [requirements](1-requirements.md), using the
+[decisions](2-decisions.md) made from them.
 
 ## Overview
 
 ```mermaid
 flowchart TB
-    subgraph write["Collect"]
+    subgraph bank["Customer's other banks"]
+        TL[TrueLayer]:::new
+    end
+    subgraph ingest["Collect (ingestion-service)"]
         direction LR
-        SEED[Sample data] --> ING[ingestion-service]
-        ING -->|"1. save"| W[("write_model")]
+        CON["Connect bank,<br/>keep tokens"]:::new --> POLL["Poll twice a day<br/>and on app open"]:::new
+        POLL --> REC["Skip duplicates,<br/>match pending"]:::new
+        REC --> W[("write_model<br/>+ outbox")]
     end
     subgraph process["Categorise"]
         direction LR
-        K[["Kafka"]] --> CAT[categorization-service]
-        CAT -->|"3. save with category"| R[("read_model")]
+        K[["Kafka"]] --> CAT[categorization-service] --> R[("read_model")]
     end
+    LOGIN["Bank's login"]:::new
     subgraph show["Show"]
         direction LR
         API[query-api] --> FE[Dashboard]
     end
-    write -->|"2. publish"| process
-    process -->|"4. read"| show
+    bank -->|"accounts, transactions"| ingest
+    ingest -->|"publish"| process
+    process -->|"read"| show
+    show -->|"connect bank, refresh"| ingest
+    LOGIN --> show
+    classDef new stroke:#2da44e,stroke-width:3px
+    linkStyle 0,1,2,6,9,10 stroke:#2da44e,stroke-width:3px
 ```
+
+Green parts are designed but not built. The demo uses sample data for one customer in their
+place, with one copy of each other part. The [build plan](4-build-plan.md) covers the green
+parts in detail.
 
 | Service | Port | Job |
 | --- | --- | --- |
@@ -34,10 +46,32 @@ flowchart TB
 
 `common` holds the event classes that the first two share.
 
+## How it meets the requirements
+
+This is the full design. The [requirements](1-requirements.md) show how much of it the demo has.
+
+| Requirement | Met by |
+| --- | --- |
+| R1 Collect transactions | [Connecting a bank](4-build-plan.md#3-connect-a-bank), then [polling](4-build-plan.md#4-poll-for-transactions) twice a day |
+| R2 Show each payment once | [`dedup_key`](4-build-plan.md#recognising-duplicates) and [pending matching](4-build-plan.md#5-handle-pending-transactions) |
+| R3 Categories and corrections | [Merchant rules and overrides](#choosing-a-category) |
+| R4 Apply new rules to old data | [Replay](#replay) from `raw_transaction` |
+| R5 Spending totals | [Totals calculated on request](#api) |
+| R6 Fresh data | Last sync time in the header, and a refresh when the app opens |
+| R7 Disconnect and delete | Deleting the customer's rows from both schemas |
+| R8 Available 99.9% | At least two copies of each service, and a Postgres standby |
+| R9 Fast dashboard | Each query reads one customer's rows, through an index |
+| R10 Shown within 10 seconds | The outbox is checked every second, and Kafka passes events straight on |
+| R11 Nothing lost | The [outbox](#why-the-outbox), the Postgres standby and three Kafka servers |
+| R12 Handle twice the peak | Kafka holds bursts, and each service can run more copies |
+| R13 Customers see only their own data | The bank's login, and a customer filter on every query |
+| R14 Protect tokens | Encrypted, and only `ingestion-service` can read them |
+| R15 Record staff access | A log entry each time staff open customer data |
+
 ## From transaction to chart
 
-1. On first start, `ingestion-service` creates one account and its sample transactions. It
-   saves each transaction and an outbox row in the same database transaction.
+1. `ingestion-service` receives transactions. In the demo, it creates one account and its
+   sample transactions on first start. It saves each transaction and an outbox row in the same database transaction.
 2. Every second, the outbox poller sends up to 100 unpublished rows to Kafka, oldest
    first, and marks them published.
 3. `categorization-service` picks a category and saves the result to the read model.
@@ -104,8 +138,8 @@ Overrides have their own table so that a replay does not erase them.
   `currency`. £12.34 is `1234`. Floating point would add rounding errors.
 - **Sign:** negative is money out, positive is money in.
 - **`dedup_key`** identifies a transaction everywhere. It is unique per account in
-  `raw_transaction` but across all accounts in the read model, so this needs another look
-  before adding a second bank.
+  `raw_transaction` but across all accounts in the read model, which must be fixed
+  before there is a second customer. See [what must be fixed](4-build-plan.md#what-must-be-fixed-first).
 - **Status** is `PENDING`, `SETTLED` or `DROPPED`. Dropped transactions stay in
   `raw_transaction` but do not appear in the read model.
 

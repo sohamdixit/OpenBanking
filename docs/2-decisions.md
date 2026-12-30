@@ -1,14 +1,17 @@
 # 2. Decisions
 
-What was chosen, why, and what it costs. All were made in September 2026 unless noted.
-"For" lists the [requirements and limits](1-requirements.md#what-it-must-do) behind each one. The
-[design](3-design.md) shows how they fit together.
+What was chosen, why, and what it costs. "For" lists the
+[requirements and limits](1-requirements.md) behind each one. The [design](3-design.md) shows
+how they fit together.
+
+Most were made in September 2026 and still hold at a bank's scale. The ones that had to change
+in December 2026 say so.
 
 ## Bank connection
 
 ### Use TrueLayer
 
-**For:** R1, C1
+**For:** R1, R14, C1
 
 Reading bank data in the UK needs a licence. TrueLayer has one, and gives every bank the
 same API. Plaid was rejected for weaker UK coverage, and Enable Banking for thinner
@@ -17,17 +20,20 @@ documentation.
 **Trade-off:** we depend on one provider. Only `ingestion-service` knows its format, which
 limits what would have to change.
 
-### Poll for transactions
+### Poll twice a day, and when the customer opens the app
 
-**For:** R1, C2
+**For:** R1, R6, C2, C3
 
-TrueLayer has no notification for new transactions, so polling is the only option.
+TrueLayer has no notification for new transactions, so polling is the only option. *Changed
+December 2026:* the plan was every 15 minutes, but the rules allow only 4 background checks a
+day. Refreshing when the customer opens the app does not count towards that, so twice a day is
+enough.
 
-**Trade-off:** data can be minutes or hours old, so the dashboard shows the last sync time.
+**Trade-off:** data can be up to 12 hours old when the app opens, until the refresh finishes.
 
 ### Do not rely on TrueLayer's transaction ID
 
-**For:** R2, C4
+**For:** R2, C5
 
 It may change when a payment settles, which would create duplicates. We use the bank's own
 ID, or a hash of the details if there isn't one.
@@ -36,60 +42,63 @@ ID, or a hash of the details if there isn't one.
 
 ### Match pending payments by similarity
 
-**For:** R2, C4
+**For:** R2, C5
 
 A settled payment can have a different ID and amount from its pending version, so exact
 matching would miss it. We compare account, date, amount and description.
 
-**Trade-off:** some matches will be wrong. Both rows are kept, so mistakes can be fixed.
+**Trade-off:** some matches will be wrong. Both rows are kept, so mistakes can be fixed, but
+the error rate must be measured before launch.
 
-### Encrypt tokens with a key from the environment
+### Encrypt tokens with a key from the bank's secret store
 
-**For:** R8
+**For:** R14
 
-Bank tokens should never be stored as plain text. AES-GCM with one key is enough for a
-single user.
+Access tokens must never be stored as plain text. They are encrypted with AES-GCM. *Changed
+December 2026:* the key was going to be a plain setting. A secret store controls who can read
+it, records each use and lets it be replaced.
 
-**Trade-off:** the key is not rotated or audited. A real financial product would use a key
-management service.
+**Trade-off:** collecting transactions depends on the secret store being available.
 
 ## Pipeline
 
 ### Use Kafka
 
-**For:** R10, the learning goal. No user need requires it.
+**For:** R4, R10, R12
 
-The goal is to learn to build an event-driven pipeline. Kafka also lets ingestion keep
-working while categorisation is down.
+Imports and rule changes arrive in bursts far larger than normal traffic. Kafka holds them
+until they can be processed, and ingestion keeps working while categorisation is down. It also
+shares work between copies of a service while keeping each account's events in order.
 
-**Trade-off:** it is one more thing to run, and far more than this amount of data needs. A
-database table would do the same job.
+**Trade-off:** it is one more thing to run. At this scale a queue in Postgres could also work,
+but would put the bursts on the database that serves the dashboard.
 
 ### Replay from Postgres, not Kafka
 
-**For:** R5, C3
+**For:** R4
 
-*December 2026.* Replay means categorising old transactions again after the rules
+Replay means categorising old transactions again after the rules
 change. The `raw_transaction` table in Postgres already keeps the full history, so replay
 reads from there. Replaying from Kafka would mean keeping its messages forever and backing them up too.
 
-**Trade-off:** replay is not a reason to have Kafka.
+**Trade-off:** a replay adds load to the database, so it runs a few accounts at a time.
 
 ### Publish through an outbox
 
-**For:** R3, R10
+**For:** R10, R11
 
-Without Kafka this would not be needed. Saving to Postgres and sending to Kafka separately can lose events in a crash. Instead, we save
+Saving to Postgres and sending to Kafka separately can lose events in a crash. Instead, we save
 the event in an `outbox` table along with the transaction, and send it from there. Debezium does the same job, but is another
 system to run.
 
-**Trade-off:** events arrive about a second later, and sometimes twice.
+**Trade-off:** events arrive about a second later, and sometimes twice. Only one copy can send
+at a time, to keep them in order.
 
 ### Send our own events, as JSON
 
-**For:** R10
+**For:** C1
 
-Sending TrueLayer's format would tie every service to it. JSON is easy to read, and both
+Every bank's data differs, and sending TrueLayer's format would tie every service to it. JSON is easy to read, and both
 sides share the same Java classes. Avro would need a schema registry.
 
 **Trade-off:** nothing checks the format at runtime. Events carry a `schemaVersion` to help
@@ -99,44 +108,47 @@ with future changes.
 
 ### Keep bank data and our conclusions apart
 
-**For:** R5, R10
+**For:** R4
 
 Categories can then be rebuilt without touching the original records. Separate tables would
-be enough for that; separate schemas make the split clear, and show how a read model works.
+be enough for that, but separate schemas make the split clear and can have separate logins.
 
 **Trade-off:** there are two schemas, and the second lags by about a second.
 
 ### Calculate totals on request
 
-**For:** R6, C5
+**For:** R5, R9
 
-There are only a few thousand rows, so stored totals would add work for no benefit.
+A total covers one customer, who has about 2,200 transactions. A test over 36,500 rows took
+about 10 ms, so stored totals would add work for no benefit.
 
-**Trade-off:** this would need another look with far more data.
+**Trade-off:** reports across all customers would be slow. Those belong in the bank's own
+analytics system.
 
 ### Use one Postgres database
 
-**For:** R9, C5
+**For:** R11, R12
 
-It handles both schemas easily. An analytics database such as ClickHouse would only help
-with far more data.
+It can hold the expected 219 million transactions. A standby copy takes over if the server
+fails.
 
-**Trade-off:** the split between the schemas is a convention. All services share one login.
+**Trade-off:** heavy imports and the dashboard share one server. If a load test shows a
+problem, move the read model to its own.
 
-### Create tables with `init.sql`
+### Change tables with Flyway
 
-**For:** R9
+**For:** R8, R11
 
-A single script is simpler than a migration tool while the data is disposable.
+*Changed December 2026:* the demo uses one script, `init.sql`, and changing a table means
+deleting the database. Real customer data must survive changes.
 
-**Trade-off:** changing a table means deleting the database. Switch to Flyway before storing
-real bank data.
+**Trade-off:** large changes take several small releases.
 
 ## Categories
 
 ### Use rules, not machine learning
 
-**For:** R4
+**For:** R3
 
 Rules are simple, and you can always see why a category was chosen. There is no training
 data yet, but manual corrections could become some.
@@ -145,7 +157,7 @@ data yet, but manual corrections could become some.
 
 ### Keep manual corrections in their own table
 
-**For:** R4, R5
+**For:** R3, R4
 
 A replay rewrites the categorised rows, so corrections stored there would be lost.
 
@@ -155,30 +167,32 @@ A replay rewrites the categorised rows, so corrections stored there would be los
 
 ### Split into three services
 
-**For:** R8, R10
+**For:** R12, R14
 
-They do different jobs, and only one needs access to bank tokens. Learning to work across
-services is also a goal.
+They have different loads, so each can have its own number of copies. Only one of them can
+reach the bank tokens.
 
-**Trade-off:** there are three things to build and configure, where one would be enough.
+**Trade-off:** there are three things to build and configure, instead of one.
 
-### No login
+### Use the bank's own login
 
-**For:** C5
+**For:** R13
 
-The app has one user, and the interesting work is in the pipeline.
+*Changed December 2026:* the demo has one user and no login. Customers already have a login at
+the bank, so we use that instead of building one. Every query is limited to the logged-in
+customer.
 
-**Trade-off:** it must not be exposed to the internet. Supporting more users would mean
-changing every query.
+**Trade-off:** we depend on the bank's login being available.
 
-### Run with Docker Compose
+### Run at least two copies of everything
 
-**For:** R9
+**For:** R8, R11
 
-One command starts everything. Kubernetes would be too much for one user.
+*Changed December 2026:* one machine running Docker Compose cannot be available 99.9% of the
+time. In production, each service runs as two or more copies on the bank's own container
+platform, with a Postgres standby and three Kafka servers. Docker Compose stays for local work.
 
-**Trade-off:** the browser will talk to two services once banks can be connected, because
-there is no gateway in front.
+**Trade-off:** it costs more to run, and needs a team to look after it.
 
 ### Use Gradle, Java 21 and Spring Boot 3
 
