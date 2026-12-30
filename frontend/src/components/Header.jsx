@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, logOut } from '../api.js';
 
 function lastSynced(ts) {
   if (!ts) return 'never';
@@ -47,11 +47,12 @@ export default function Header({ tab, setTab }) {
           {account ? (
             <>
               <span className="dot" />
-              <span>Synced {lastSynced(account.lastSyncedAt)}</span>
+              <span>{account.displayName} · synced {lastSynced(account.lastSyncedAt)}</span>
             </>
           ) : (
             <span>No account</span>
           )}
+          <button className="btn" onClick={logOut}>Log out</button>
         </div>
       </header>
 

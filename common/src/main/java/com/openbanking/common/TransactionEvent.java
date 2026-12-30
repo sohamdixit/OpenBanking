@@ -11,6 +11,7 @@ public record TransactionEvent(
         String eventType,
         int schemaVersion,
         Instant occurredAt,
+        String customerId,
         String accountId,
         String dedupKey,
         TransactionPayload payload

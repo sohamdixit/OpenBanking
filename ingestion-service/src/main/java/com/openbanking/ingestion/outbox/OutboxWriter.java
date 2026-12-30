@@ -22,10 +22,10 @@ public class OutboxWriter {
         this.mapper = mapper;
     }
 
-    public void ingested(UUID accountId, String dedupKey, TransactionPayload payload) {
+    public void ingested(UUID customerId, UUID accountId, String dedupKey, TransactionPayload payload) {
         TransactionEvent event = new TransactionEvent(
-                UUID.randomUUID().toString(), TransactionEvent.INGESTED, 1, Instant.now(),
-                accountId.toString(), dedupKey, payload);
+                UUID.randomUUID().toString(), TransactionEvent.INGESTED, 2, Instant.now(),
+                customerId.toString(), accountId.toString(), dedupKey, payload);
         try {
             jdbc.update("INSERT INTO write_model.outbox (aggregate_id, event_type, payload) " +
                             "VALUES (?, ?, ?::jsonb)",

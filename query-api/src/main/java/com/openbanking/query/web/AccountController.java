@@ -1,5 +1,6 @@
 package com.openbanking.query.web;
 
+import com.openbanking.query.auth.CustomerId;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -9,6 +10,7 @@ import java.sql.Timestamp;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api")
@@ -21,11 +23,11 @@ public class AccountController {
     }
 
     @GetMapping("/accounts")
-    public List<Map<String, Object>> accounts() {
+    public List<Map<String, Object>> accounts(@CustomerId UUID customerId) {
         return jdbc.query(
                 "SELECT account_id, display_name, currency, connection_status, cadence_tier, " +
                         "       last_synced_at, consent_expires_at " +
-                        "FROM read_model.account_summary ORDER BY display_name",
+                        "FROM read_model.account_summary WHERE customer_id = ? ORDER BY display_name",
                 (rs, i) -> {
                     Map<String, Object> m = new HashMap<>();
                     m.put("accountId", rs.getString("account_id"));
@@ -36,7 +38,7 @@ public class AccountController {
                     m.put("lastSyncedAt", str(rs.getTimestamp("last_synced_at")));
                     m.put("consentExpiresAt", str(rs.getTimestamp("consent_expires_at")));
                     return m;
-                });
+                }, customerId);
     }
 
     private static String str(Timestamp ts) {

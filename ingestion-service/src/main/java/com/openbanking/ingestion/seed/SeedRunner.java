@@ -29,9 +29,20 @@ public class SeedRunner implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(SeedRunner.class);
 
-    // Fixed ids so re-runs are idempotent.
-    private static final UUID CONNECTION_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
-    private static final UUID ACCOUNT_ID = UUID.fromString("22222222-2222-2222-2222-222222222222");
+    /** Fixed ids so re-runs are idempotent. The customer ids match DemoLogin in query-api. */
+    private record DemoCustomer(UUID id, UUID connectionId, UUID accountId, String accountName, long randomSeed) {}
+
+    private static final List<DemoCustomer> CUSTOMERS = List.of(
+            new DemoCustomer(
+                    UUID.fromString("a1e00000-0000-0000-0000-000000000001"),
+                    UUID.fromString("11111111-1111-1111-1111-111111111111"),
+                    UUID.fromString("22222222-2222-2222-2222-222222222222"),
+                    "Alex's Current Account", 42),
+            new DemoCustomer(
+                    UUID.fromString("5a300000-0000-0000-0000-000000000002"),
+                    UUID.fromString("33333333-3333-3333-3333-333333333333"),
+                    UUID.fromString("44444444-4444-4444-4444-444444444444"),
+                    "Sam's Current Account", 7));
 
     private final JdbcTemplate jdbc;
     private final OutboxWriter outbox;
@@ -87,39 +98,40 @@ public class SeedRunner implements ApplicationRunner {
             log.info("Seed disabled");
             return;
         }
-        Integer count = jdbc.queryForObject(
-                "SELECT count(*) FROM write_model.raw_transaction WHERE account_id = ?",
-                Integer.class, ACCOUNT_ID);
-        if (count != null && count > 0) {
-            log.info("Seed already present ({} transactions), skipping", count);
-            return;
-        }
-        seed();
+        CUSTOMERS.forEach(this::seed);
     }
 
-    private void seed() {
+    private void seed(DemoCustomer customer) {
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM write_model.raw_transaction WHERE account_id = ?",
+                Integer.class, customer.accountId());
+        if (count != null && count > 0) {
+            log.info("{} already seeded ({} transactions), skipping", customer.accountName(), count);
+            return;
+        }
+
         Instant now = Instant.now();
         OffsetDateTime consentExpires = OffsetDateTime.now(ZoneOffset.UTC).plusDays(90);
 
         jdbc.update("INSERT INTO write_model.bank_connection " +
-                        "(id, provider_id, status, consent_expires_at, access_token_expires_at) " +
-                        "VALUES (?, ?, 'ACTIVE', ?, ?)",
-                CONNECTION_ID, "ob-sandbox", consentExpires, OffsetDateTime.now(ZoneOffset.UTC).plusHours(1));
+                        "(id, customer_id, provider_id, status, consent_expires_at, access_token_expires_at) " +
+                        "VALUES (?, ?, ?, 'ACTIVE', ?, ?)",
+                customer.connectionId(), customer.id(), "ob-sandbox", consentExpires, OffsetDateTime.now(ZoneOffset.UTC).plusHours(1));
 
         jdbc.update("INSERT INTO write_model.account " +
                         "(id, connection_id, truelayer_account_id, display_name, currency, cadence_tier, " +
                         " next_poll_at, settled_watermark, last_successful_poll_at) " +
                         "VALUES (?, ?, ?, ?, 'GBP', 'ACTIVE', now(), ?, now())",
-                ACCOUNT_ID, CONNECTION_ID, "tl-acc-001", "Current Account",
+                customer.accountId(), customer.connectionId(), "seed-account", customer.accountName(),
                 OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
 
         jdbc.update("INSERT INTO read_model.account_summary " +
-                        "(account_id, display_name, currency, connection_status, cadence_tier, " +
+                        "(account_id, customer_id, display_name, currency, connection_status, cadence_tier, " +
                         " last_synced_at, consent_expires_at) " +
-                        "VALUES (?, ?, 'GBP', 'ACTIVE', 'ACTIVE', now(), ?)",
-                ACCOUNT_ID, "Current Account", consentExpires);
+                        "VALUES (?, ?, ?, 'GBP', 'ACTIVE', 'ACTIVE', now(), ?)",
+                customer.accountId(), customer.id(), customer.accountName(), consentExpires);
 
-        Random rnd = new Random(42);
+        Random rnd = new Random(customer.randomSeed());
         int seq = 0;
         int days = 75;
 
@@ -129,13 +141,13 @@ public class SeedRunner implements ApplicationRunner {
             // Monthly salary (income, positive) roughly every 30 days.
             if (d % 30 == 2) {
                 seq++;
-                emit(seq, day, 250000, "ACME CORP SALARY", "Acme Corp", "SETTLED");
+                emit(customer, seq, day, 250000, "ACME CORP SALARY", "Acme Corp", "SETTLED");
             }
             // Monthly bills near the start of each month window.
             if (d % 30 == 5) {
                 for (Merchant bill : MONTHLY_BILLS) {
                     seq++;
-                    emit(seq, day, -bill.baseMinor(), bill.description(), bill.merchantName(), "SETTLED");
+                    emit(customer, seq, day, -bill.baseMinor(), bill.description(), bill.merchantName(), "SETTLED");
                 }
             }
 
@@ -147,13 +159,13 @@ public class SeedRunner implements ApplicationRunner {
                 // Last two days: leave a couple as PENDING.
                 String status = (d <= 1 && t == 0) ? "PENDING" : "SETTLED";
                 seq++;
-                emit(seq, day, amount, m.description(), m.merchantName(), status);
+                emit(customer, seq, day, amount, m.description(), m.merchantName(), status);
             }
         }
-        log.info("Seeded {} fixture transactions", seq);
+        log.info("Seeded {} fixture transactions for {}", seq, customer.accountName());
     }
 
-    private void emit(int seq, Instant bookedAt, long amountMinor,
+    private void emit(DemoCustomer customer, int seq, Instant bookedAt, long amountMinor,
                       String description, String merchantName, String status) {
         UUID rawId = UUID.randomUUID();
         String dedupKey = "ptx:seed-" + seq;
@@ -164,10 +176,10 @@ public class SeedRunner implements ApplicationRunner {
                         " booked_at, description, merchant_name, provider_category, provider_payload, " +
                         " first_seen_at, last_seen_at) " +
                         "VALUES (?, ?, ?, ?, ?, ?, 'GBP', ?, ?, ?, NULL, ?::jsonb, now(), now())",
-                rawId, ACCOUNT_ID, dedupKey, "seed-" + seq, status, amountMinor,
+                rawId, customer.accountId(), dedupKey, "seed-" + seq, status, amountMinor,
                 OffsetDateTime.ofInstant(bookedAt, ZoneOffset.UTC), description, merchantName, payloadJson);
 
-        outbox.ingested(ACCOUNT_ID, dedupKey,
+        outbox.ingested(customer.id(), customer.accountId(), dedupKey,
                 new TransactionPayload(amountMinor, "GBP", bookedAt, description,
                         merchantName, null, status, null));
     }

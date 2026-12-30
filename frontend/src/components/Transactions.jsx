@@ -35,10 +35,10 @@ export default function Transactions() {
   const applySearch = () => setQuery((q) => ({ ...q, page: 0, search: searchText }));
   const goTo = (page) => setQuery((q) => ({ ...q, page }));
 
-  async function changeCategory(dedupKey, category) {
+  async function changeCategory(id, category) {
     setError('');
     try {
-      await api.recategorize(dedupKey, category);
+      await api.recategorize(id, category);
     } catch {
       setError('Could not save the category.');
       return;
@@ -46,7 +46,7 @@ export default function Transactions() {
     setData((d) => ({
       ...d,
       items: d.items.map((it) =>
-        it.dedupKey === dedupKey ? { ...it, category, categorySource: 'MANUAL' } : it
+        it.id === id ? { ...it, category, categorySource: 'MANUAL' } : it
       ),
     }));
   }
@@ -91,7 +91,7 @@ export default function Transactions() {
           </thead>
           <tbody>
             {data.items.map((t) => (
-              <tr key={t.dedupKey}>
+              <tr key={t.id}>
                 <td className="muted">{t.bookedAt.slice(0, 10)}</td>
                 <td>
                   {t.merchantName || t.description}
@@ -99,7 +99,7 @@ export default function Transactions() {
                   {t.categorySource === 'UNCATEGORIZED' && <span className="tag uncat" style={{ marginLeft: 8 }}>uncategorized</span>}
                 </td>
                 <td>
-                  <select value={t.category} onChange={(e) => changeCategory(t.dedupKey, e.target.value)}>
+                  <select value={t.category} onChange={(e) => changeCategory(t.id, e.target.value)}>
                     {categories.includes(t.category) ? null : <option value={t.category}>{t.category}</option>}
                     {categories.map((c) => <option key={c} value={c}>{c}</option>)}
                   </select>

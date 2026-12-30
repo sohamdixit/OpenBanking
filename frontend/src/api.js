@@ -1,10 +1,33 @@
 const QUERY_API = 'http://localhost:8080';
 
-async function get(path) {
-  const res = await fetch(QUERY_API + path);
-  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
-  return res.json();
+export const isLoggedIn = () => sessionStorage.getItem('token') !== null;
+
+export function logOut() {
+  sessionStorage.removeItem('token');
+  window.location.reload();
 }
+
+export async function logIn(customer) {
+  const res = await fetch(`${QUERY_API}/demo/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ customer }),
+  });
+  if (!res.ok) throw new Error(`login -> ${res.status}`);
+  sessionStorage.setItem('token', (await res.json()).token);
+}
+
+async function request(path, options = {}) {
+  const res = await fetch(QUERY_API + path, {
+    ...options,
+    headers: { ...options.headers, Authorization: `Bearer ${sessionStorage.getItem('token')}` },
+  });
+  if (res.status === 401) logOut(); // the token has expired
+  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
+  return res;
+}
+
+const get = async (path) => (await request(path)).json();
 
 export const api = {
   accounts: () => get('/api/accounts'),
@@ -17,17 +40,12 @@ export const api = {
     const q = new URLSearchParams(params).toString();
     return get(`/api/transactions?${q}`);
   },
-  recategorize: async (dedupKey, category) => {
-    const res = await fetch(
-      `${QUERY_API}/api/transactions/${encodeURIComponent(dedupKey)}/category`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ category }),
-      }
-    );
-    if (!res.ok) throw new Error('recategorize failed');
-  },
+  recategorize: (id, category) =>
+    request(`/api/transactions/${id}/category`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category }),
+    }),
 };
 
 export function formatMoney(minor, currency = 'GBP') {

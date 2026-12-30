@@ -35,7 +35,7 @@ gets; the [build plan](4-build-plan.md) covers the rest.
 
 | | The system must | In the demo |
 | --- | --- | --- |
-| R13 | Log customers in through the bank, and only ever show them their own data | No |
+| R13 | Log customers in through the bank, and only ever show them their own data | Yes, with a stand-in login |
 | R14 | Never see a customer's password for another bank, and encrypt access tokens | No |
 | R15 | Record every time staff access customer data | No |
 
@@ -71,11 +71,12 @@ second. R12 doubles that to **340 a second**, so that is what the pipeline must 
 | --- | --- |
 | [Kafka](2-decisions.md#use-kafka) | Yes. It holds the bursts from imports and rule changes until they can be processed. |
 | [Three services](2-decisions.md#split-into-three-services) | Yes. Collecting, categorising and serving have different loads, so each can have its own number of copies. |
-| [Outbox](2-decisions.md#publish-through-an-outbox) | Yes, with bigger batches. It sends at most 100 events a second today. |
+| [Outbox](2-decisions.md#publish-through-an-outbox) | Yes, with batches of 1,000. It sends at most 100 events a second today. |
 | [One Postgres database](2-decisions.md#use-one-postgres-database) | Yes. It needs roughly 500 GB, at about 2 KB for each transaction, which one server can hold. |
 | [Totals calculated on request](2-decisions.md#calculate-totals-on-request) | Yes. Each total covers one customer, who has about 2,200 transactions. |
 
-These are calculations, not test results. A load test must confirm them before launch.
+The design shows [how each part handles this traffic](3-design.md#handling-the-expected-traffic).
+These are mostly calculations, so a load test must confirm them before launch.
 
 At around 1 million customers the design would need another look, starting with the outbox and
 the single database.

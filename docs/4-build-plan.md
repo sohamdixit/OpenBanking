@@ -1,7 +1,7 @@
 # 4. Build plan
 
 What it would take to get from the demo to something a bank could run. None of this is built
-yet.
+yet, unless it says so.
 
 The details about TrueLayer are assumptions until step 1 confirms them.
 
@@ -11,12 +11,11 @@ The design holds up, but the demo has gaps that no bank could go live with.
 
 | Problem in the demo | Why it matters | Smallest fix | Step |
 | --- | --- | --- | --- |
-| No login, and `/admin/replay` is open to anyone | Anyone can read or change every transaction | The bank's login, with staff-only access to `/admin` | 2 |
-| Data does not record which customer it belongs to | Customers would see each other's spending | Add `customer_id`, and filter every query by it | 2 |
-| `dedup_key` is shared across all accounts in the read model | One customer's payment could overwrite another's | Make it unique per account, as in `raw_transaction` | 2 |
-| No automated tests | Nobody can safely change software that handles bank data | The [tests](#tests) below | All |
+| The login has no password | Anyone can log in as any sample customer | Connect the bank's login | 2 |
+| `/admin/replay` is open to anyone | Anyone could flood the system with replays | Staff-only access | 2 |
+| Only the riskiest parts have automated tests | Changes elsewhere could break without anyone noticing | The other [tests](#tests) below | All |
 | Events that keep failing are only logged | A transaction can go missing without anyone noticing | Move them to a separate Kafka topic, and raise an alert | 6 |
-| The outbox sends at most 100 events a second, and two copies could send them out of order | It needs to handle 340 a second, with a spare copy running | Bigger batches, with one copy sending at a time | 6 |
+| The outbox sends at most 100 events a second, and two copies could send them out of order | It needs to handle 340 a second, with a spare copy running | Batches of 1,000, with one copy sending at a time | 6 |
 | Customer data is never deleted | It breaks data protection law | Delete it when a customer leaves, or after 2 years | 6 |
 | One copy of everything, with a default database password | One failure stops the service, and the password is public | Two copies, a database standby, and a login per service from the secret store | 6 |
 
@@ -25,7 +24,7 @@ The design holds up, but the demo has gaps that no bank could go live with.
 | Step | Done when | [Requirement](1-requirements.md) |
 | --- | --- | --- |
 | 1. Try the sandbox | The questions below are answered, with saved responses | Checks C2 and C5 |
-| 2. Support many customers | Customers log in and can only reach their own data | R13 |
+| 2. Finish the login | Customers use the bank's login, and only staff can run a replay | R13 |
 | 3. Connect a bank | The connect flow saves a connection, its accounts and encrypted tokens | R1, R14, C4 |
 | 4. Poll for transactions | New transactions arrive on their own, and polling twice adds no duplicates | R1, R2, R6 |
 | 5. Handle pending transactions | A payment that settles appears once, with the settled amount | R2 |
@@ -45,12 +44,13 @@ Write a throwaway script that saves TrueLayer's raw responses. They will become 
 If there are no pending transactions, step 5 will need hand-written test data. If the
 provider IDs are missing, the [deduplication](#recognising-duplicates) order must change.
 
-## 2. Support many customers
+## 2. Finish the login
 
-- Log customers in through the bank, and take the customer's ID from their login, never from
-  the request.
-- Add `customer_id` to accounts, events and the read model, with an index on customer and date.
-- Return "not found" for anything that belongs to someone else.
+Already built: data is separated by customer, every query is limited to the logged-in
+customer, and anything that belongs to someone else returns "not found".
+
+- Replace the stand-in with the [bank's login](3-design.md#login).
+- Allow only staff to use `/admin`.
 - Replace `init.sql` with Flyway, so tables can change without losing data.
 
 ## 3. Connect a bank
@@ -204,14 +204,14 @@ adjust them using real data. Nothing is lost, because `raw_transaction` keeps bo
 Use JUnit, Testcontainers for Postgres and Kafka, and WireMock to stand in for TrueLayer.
 Pass in a `Clock` so tests can control the time.
 
-These two cover code that already exists, so they can be written now:
+Already written:
 
-1. Events are still delivered after Kafka goes down and comes back.
+1. A customer cannot read or change another customer's data.
 2. A replay rebuilds the same rows and keeps manual corrections.
+3. Events are still delivered after Kafka goes down and comes back.
 
 These come with the steps above:
 
-3. A customer cannot read or change another customer's data.
 4. A token refresh saves the new refresh token.
 5. Polling twice creates one row.
 6. A failed poll does not move the starting point.

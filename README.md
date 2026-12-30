@@ -3,8 +3,8 @@
 A spending tracker that a bank could offer its customers. It collects their transactions
 through Open Banking, sorts them into categories and shows where the money went.
 
-This repo is a small working demo of that design. It runs on made-up transactions for one
-customer, and is not ready for real ones. The [build plan](docs/4-build-plan.md) lists what is
+This repo is a small working demo of that design. It runs on made-up transactions for two
+sample customers, and is not ready for real ones. The [build plan](docs/4-build-plan.md) lists what is
 missing.
 
 ## Run it
@@ -17,8 +17,7 @@ docker compose up -d --build
 
 | URL | What it is |
 | --- | --- |
-| http://localhost:3001 | Dashboard |
-| http://localhost:8080/api/accounts | `query-api` |
+| http://localhost:3001 | Dashboard. Log in as Alex or Sam. |
 | http://localhost:8090 | kafka-ui, for looking at messages |
 
 To stop it and delete its data:
@@ -32,14 +31,28 @@ docker compose down -v
 | Built | Not built yet |
 | --- | --- |
 | About 75 days of sample transactions | Connecting a bank through TrueLayer, and polling it |
-| Publishing through an outbox and Kafka | Customer logins |
+| Publishing through an outbox and Kafka | The bank's real login. The demo has a stand-in with no password. |
 | Categories from rules, with manual corrections | Matching pending transactions to settled ones |
-| Replay, to rebuild categories from stored data | Automated tests |
-| Query API and dashboard | Running more than one copy |
+| Replay, to rebuild categories from stored data | Staff login for `/admin/replay` |
+| Query API and dashboard, showing customers only their own data | Running more than one copy |
 
 ## Stack
 
 Java 21, Spring Boot 3, Gradle, PostgreSQL 16, Kafka, React and Recharts.
+
+## Test it
+
+You need Docker and Java 21.
+
+```bash
+./gradlew test
+```
+
+The tests use real Postgres and Kafka containers to check that:
+
+- a customer can only read and change their own data
+- a replay rebuilds the same data and keeps manual corrections
+- events saved while Kafka is down arrive once it is back
 
 ## Working on it
 
@@ -51,7 +64,8 @@ Java 21, Spring Boot 3, Gradle, PostgreSQL 16, Kafka, React and Recharts.
 - **Settings:** all optional. Copy `.env.example` to `.env` to change them. Never commit
   `.env`.
 
-There is no login, so do not expose these services to the internet or use real data.
+Anyone can log in as either sample customer, so do not expose these services to the internet
+or use real data.
 
 ## Docs
 

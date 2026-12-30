@@ -1,5 +1,6 @@
 package com.openbanking.query.web;
 
+import com.openbanking.query.auth.CustomerId;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.http.ResponseEntity;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api")
@@ -32,6 +34,7 @@ public class TransactionController {
 
     @GetMapping("/transactions")
     public Map<String, Object> list(
+            @CustomerId UUID customerId,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to,
             @RequestParam(required = false) List<String> category,
@@ -41,10 +44,10 @@ public class TransactionController {
             @RequestParam(defaultValue = "50") int size) {
 
         StringBuilder sql = new StringBuilder(
-                "SELECT dedup_key, booked_at, description, merchant_name, amount_minor, currency, " +
+                "SELECT id, booked_at, description, merchant_name, amount_minor, currency, " +
                         "       status, category, category_source " +
-                        "FROM read_model.categorized_transaction WHERE 1=1");
-        List<Object> args = new ArrayList<>();
+                        "FROM read_model.categorized_transaction WHERE customer_id = ?");
+        List<Object> args = new ArrayList<>(List.of(customerId));
 
         if (from != null) {
             sql.append(" AND booked_at >= ?");
@@ -70,13 +73,13 @@ public class TransactionController {
             args.add("%" + search + "%");
         }
 
-        sql.append(" ORDER BY booked_at DESC, dedup_key DESC LIMIT ? OFFSET ?");
+        sql.append(" ORDER BY booked_at DESC, id DESC LIMIT ? OFFSET ?");
         args.add(size + 1);          // fetch one extra to detect more pages
         args.add((long) page * size);
 
         List<Map<String, Object>> rows = jdbc.query(sql.toString(), (rs, i) -> {
             Map<String, Object> m = new HashMap<>();
-            m.put("dedupKey", rs.getString("dedup_key"));
+            m.put("id", rs.getString("id"));
             m.put("bookedAt", rs.getTimestamp("booked_at").toInstant().toString());
             m.put("description", rs.getString("description"));
             m.put("merchantName", rs.getString("merchant_name"));
@@ -101,23 +104,29 @@ public class TransactionController {
         return out;
     }
 
-    @PatchMapping("/transactions/{dedupKey}/category")
+    /** Another customer's transaction looks the same as one that does not exist. */
+    @PatchMapping("/transactions/{id}/category")
     @Transactional
-    public ResponseEntity<Void> recategorize(@PathVariable String dedupKey,
+    public ResponseEntity<Void> recategorize(@CustomerId UUID customerId,
+                                             @PathVariable UUID id,
                                              @RequestBody Map<String, String> body) {
         String category = body.get("category");
         if (category == null || category.isBlank()) {
             return ResponseEntity.badRequest().build();
         }
         int updated = jdbc.update("UPDATE read_model.categorized_transaction " +
-                        "SET category = ?, category_source = 'MANUAL', projected_at = now() WHERE dedup_key = ?",
-                category, dedupKey);
+                        "SET category = ?, category_source = 'MANUAL', projected_at = now() " +
+                        "WHERE id = ? AND customer_id = ?",
+                category, id, customerId);
         if (updated == 0) {
             return ResponseEntity.notFound().build();
         }
-        jdbc.update("INSERT INTO read_model.category_override (dedup_key, category) VALUES (?, ?) " +
-                        "ON CONFLICT (dedup_key) DO UPDATE SET category = EXCLUDED.category, created_at = now()",
-                dedupKey, category);
+        // Keyed on account and dedup_key, which survive a rebuild of the read model. The id does not.
+        jdbc.update("INSERT INTO read_model.category_override (account_id, dedup_key, category) " +
+                        "SELECT account_id, dedup_key, category FROM read_model.categorized_transaction WHERE id = ? " +
+                        "ON CONFLICT (account_id, dedup_key) " +
+                        "DO UPDATE SET category = EXCLUDED.category, created_at = now()",
+                id);
         return ResponseEntity.ok().build();
     }
 }

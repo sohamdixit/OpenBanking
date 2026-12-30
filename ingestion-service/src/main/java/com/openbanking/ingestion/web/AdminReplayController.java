@@ -27,7 +27,7 @@ public class AdminReplayController {
     /** from is inclusive, to is exclusive; both are optional UTC dates. */
     public record ReplayRequest(UUID accountId, LocalDate from, LocalDate to) {}
 
-    private record Row(String dedupKey, TransactionPayload payload) {}
+    private record Row(UUID customerId, String dedupKey, TransactionPayload payload) {}
 
     private final JdbcTemplate jdbc;
     private final OutboxWriter outbox;
@@ -46,22 +46,26 @@ public class AdminReplayController {
 
         // DROPPED rows are not in the read model, so replaying them would bring them back.
         StringBuilder sql = new StringBuilder(
-                "SELECT dedup_key, amount_minor, currency, booked_at, description, " +
-                        "       merchant_name, provider_category, status " +
-                        "FROM write_model.raw_transaction WHERE account_id = ? AND status <> 'DROPPED'");
+                "SELECT c.customer_id, t.dedup_key, t.amount_minor, t.currency, t.booked_at, t.description, " +
+                        "       t.merchant_name, t.provider_category, t.status " +
+                        "FROM write_model.raw_transaction t " +
+                        "JOIN write_model.account a ON a.id = t.account_id " +
+                        "JOIN write_model.bank_connection c ON c.id = a.connection_id " +
+                        "WHERE t.account_id = ? AND t.status <> 'DROPPED'");
         List<Object> args = new ArrayList<>();
         args.add(request.accountId());
         if (request.from() != null) {
-            sql.append(" AND booked_at >= ?");
+            sql.append(" AND t.booked_at >= ?");
             args.add(request.from().atStartOfDay().atOffset(ZoneOffset.UTC));
         }
         if (request.to() != null) {
-            sql.append(" AND booked_at < ?");
+            sql.append(" AND t.booked_at < ?");
             args.add(request.to().atStartOfDay().atOffset(ZoneOffset.UTC));
         }
-        sql.append(" ORDER BY first_seen_at, booked_at");
+        sql.append(" ORDER BY t.first_seen_at, t.booked_at");
 
         List<Row> rows = jdbc.query(sql.toString(), (rs, i) -> new Row(
+                rs.getObject("customer_id", UUID.class),
                 rs.getString("dedup_key"),
                 new TransactionPayload(
                         rs.getLong("amount_minor"),
@@ -73,7 +77,7 @@ public class AdminReplayController {
                         rs.getString("status"),
                         null)), args.toArray());
 
-        rows.forEach(row -> outbox.ingested(request.accountId(), row.dedupKey(), row.payload()));
+        rows.forEach(row -> outbox.ingested(row.customerId(), request.accountId(), row.dedupKey(), row.payload()));
         return Map.of("republished", rows.size());
     }
 }

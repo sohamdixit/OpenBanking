@@ -1,5 +1,6 @@
 package com.openbanking.query.web;
 
+import com.openbanking.query.auth.CustomerId;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.format.annotation.DateTimeFormat.ISO;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /** Dates are UTC: from is inclusive, to is exclusive. Defaults to the last 30 days including today. */
 @RestController
@@ -26,7 +28,7 @@ public class AnalyticsController {
 
     private static final String SETTLED_SPEND =
             "FROM read_model.categorized_transaction " +
-                    "WHERE booked_at >= ? AND booked_at < ? AND amount_minor < 0 AND status = 'SETTLED' ";
+                    "WHERE customer_id = ? AND booked_at >= ? AND booked_at < ? AND amount_minor < 0 AND status = 'SETTLED' ";
 
     private final JdbcTemplate jdbc;
 
@@ -36,6 +38,7 @@ public class AnalyticsController {
 
     @GetMapping("/spend-by-category")
     public List<Map<String, Object>> spendByCategory(
+            @CustomerId UUID customerId,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to) {
         Range range = Range.of(from, to);
@@ -49,11 +52,12 @@ public class AnalyticsController {
                     m.put("totalMinor", rs.getLong("total_minor"));
                     m.put("txnCount", rs.getInt("txn_count"));
                     return m;
-                }, range.start(), range.end());
+                }, customerId, range.start(), range.end());
     }
 
     @GetMapping("/spend-over-time")
     public List<Map<String, Object>> spendOverTime(
+            @CustomerId UUID customerId,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "day") String granularity) {
@@ -76,7 +80,7 @@ public class AnalyticsController {
                         "SUM(-amount_minor) AS total " + SETTLED_SPEND + "GROUP BY bucket",
                 rs -> {
                     totals.put(rs.getObject("bucket", LocalDate.class), rs.getLong("total"));
-                }, range.start(), range.end());
+                }, customerId, range.start(), range.end());
 
         // Zero-fill so the chart does not imply missing data where nothing was spent.
         LocalDate first = switch (step) {

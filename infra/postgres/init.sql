@@ -12,6 +12,7 @@ CREATE SCHEMA IF NOT EXISTS read_model;
 
 CREATE TABLE write_model.bank_connection (
     id                        UUID PRIMARY KEY,
+    customer_id               UUID NOT NULL,
     provider_id               TEXT NOT NULL,
     access_token_encrypted    TEXT,
     refresh_token_encrypted   TEXT,
@@ -73,8 +74,9 @@ CREATE INDEX idx_outbox_unpublished ON write_model.outbox (id) WHERE published_a
 
 CREATE TABLE read_model.categorized_transaction (
     id               UUID PRIMARY KEY,
+    customer_id      UUID NOT NULL,
     account_id       UUID NOT NULL,
-    dedup_key        TEXT NOT NULL UNIQUE,
+    dedup_key        TEXT NOT NULL,
     amount_minor     BIGINT NOT NULL,
     currency         CHAR(3) NOT NULL,
     booked_at        TIMESTAMPTZ NOT NULL,
@@ -83,10 +85,10 @@ CREATE TABLE read_model.categorized_transaction (
     status           TEXT NOT NULL,
     category         TEXT NOT NULL,
     category_source  TEXT NOT NULL,
-    projected_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    projected_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_cat_txn_account_dedup UNIQUE (account_id, dedup_key)
 );
-CREATE INDEX idx_cat_txn_booked ON read_model.categorized_transaction (booked_at DESC);
-CREATE INDEX idx_cat_txn_category ON read_model.categorized_transaction (category, booked_at);
+CREATE INDEX idx_cat_txn_booked ON read_model.categorized_transaction (customer_id, booked_at DESC);
 
 CREATE TABLE read_model.merchant_rule (
     id          BIGSERIAL PRIMARY KEY,
@@ -97,15 +99,18 @@ CREATE TABLE read_model.merchant_rule (
 );
 
 CREATE TABLE read_model.category_override (
-    dedup_key   TEXT PRIMARY KEY,
+    account_id  UUID NOT NULL,
+    dedup_key   TEXT NOT NULL,
     category    TEXT NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, dedup_key)
 );
 
 -- A small read-side projection of account/connection state, so query-api never
 -- has to touch write_model.
 CREATE TABLE read_model.account_summary (
     account_id          UUID PRIMARY KEY,
+    customer_id         UUID NOT NULL,
     display_name        TEXT NOT NULL,
     currency            CHAR(3) NOT NULL,
     connection_status   TEXT NOT NULL,

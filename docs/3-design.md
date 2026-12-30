@@ -34,8 +34,8 @@ flowchart TB
     linkStyle 0,1,2,6,9,10 stroke:#2da44e,stroke-width:3px
 ```
 
-Green parts are designed but not built. The demo uses sample data for one customer in their
-place, with one copy of each other part. The [build plan](4-build-plan.md) covers the green
+Green parts are designed but not built. The demo uses sample data and a
+stand-in login in their place, with one copy of each other part. The [build plan](4-build-plan.md) covers the green
 parts in detail.
 
 | Service | Port | Job |
@@ -63,15 +63,44 @@ This is the full design. The [requirements](1-requirements.md) show how much of 
 | R9 Fast dashboard | Each query reads one customer's rows, through an index |
 | R10 Shown within 10 seconds | The outbox is checked every second, and Kafka passes events straight on |
 | R11 Nothing lost | The [outbox](#why-the-outbox), the Postgres standby and three Kafka servers |
-| R12 Handle twice the peak | Kafka holds bursts, and each service can run more copies |
-| R13 Customers see only their own data | The bank's login, and a customer filter on every query |
+| R12 Handle twice the peak | See [handling the expected traffic](#handling-the-expected-traffic) |
+| R13 Customers see only their own data | [Login](#login), and a customer filter on every query |
 | R14 Protect tokens | Encrypted, and only `ingestion-service` can read them |
 | R15 Record staff access | A log entry each time staff open customer data |
 
+## Handling the expected traffic
+
+The load comes from the [expected scale](1-requirements.md#expected-scale), doubled as R12 asks.
+
+| Part | Load it must handle | How it copes |
+| --- | --- | --- |
+| Polling | 74 requests a second to TrueLayer | Scheduled polls are spread over the day. Polls from customers opening the app cannot be, so more copies of `ingestion-service` share them. If TrueLayer says to slow down, we wait. |
+| Outbox | 340 events a second | **Too slow today:** it sends 100 a second. Batches of 1,000 would reach about 500. |
+| Kafka | 340 events a second | Events wait here if categorisation falls behind or stops, for up to 7 days. |
+| Categorisation | 340 events a second | One copy handled about 2,600 a second. A second copy is there in case one fails. Three partitions allow up to three. |
+| Postgres | 340 changes a second, 219 million rows | Each change touches a few rows, found through an index. A standby takes over if it fails. |
+| Dashboard | 140 requests a second | One copy handled over 1,400 a second, with 95% answered within 25 ms. |
+
+The measured figures come from a laptop running everything at once, with 1 million stored
+transactions. That is far fewer than 219 million, so they show there is room to spare, not that
+the full load will work. A load test must confirm that.
+
+**When traffic jumps:**
+
+- **Many customers join at once.** Importing 2,000 histories is 4.4 million events, or about
+  4 hours at 340 a second. Imports go into the outbox a few accounts at a time, so new
+  transactions do not wait behind them.
+- **Rules change.** Replays run the same way, spread over up to 30 days.
+- **Categorisation stops.** Customers see older data, but nothing is lost. An hour's backlog at
+  the busiest rate clears in under 10 minutes, once the outbox and one copy are running again.
+
+**What gives way first** as the bank grows is the outbox, then the single database. That is at
+around 1 million customers.
+
 ## From transaction to chart
 
-1. `ingestion-service` receives transactions. In the demo, it creates one account and its
-   sample transactions on first start. It saves each transaction and an outbox row in the same database transaction.
+1. `ingestion-service` receives transactions. In the demo, it creates two customers and
+   their sample transactions on first start. It saves each transaction and an outbox row in the same database transaction.
 2. Every second, the outbox poller sends up to 100 unpublished rows to Kafka, oldest
    first, and marks them published.
 3. `categorization-service` picks a category and saves the result to the read model.
@@ -113,7 +142,7 @@ flowchart TB
 
 | Table | Holds |
 | --- | --- |
-| `bank_connection` | One row per connected bank: status, tokens and consent expiry |
+| `bank_connection` | One row per connected bank: the customer it belongs to, status, tokens and consent expiry |
 | `account` | One row per bank account, plus its polling state |
 | `raw_transaction` | Every transaction, including the bank's original response |
 | `outbox` | Events waiting to be published, and those already sent |
@@ -137,9 +166,10 @@ Overrides have their own table so that a replay does not erase them.
 - **Money** is a whole number of pence in `amount_minor`, always stored with its
   `currency`. £12.34 is `1234`. Floating point would add rounding errors.
 - **Sign:** negative is money out, positive is money in.
-- **`dedup_key`** identifies a transaction everywhere. It is unique per account in
-  `raw_transaction` but across all accounts in the read model, which must be fixed
-  before there is a second customer. See [what must be fixed](4-build-plan.md#what-must-be-fixed-first).
+- **`customer_id`** is on every event and on the read model's transactions and accounts, so
+  every query can be limited to one customer.
+- **`dedup_key`** identifies a transaction within its account. Two accounts can have the same
+  one.
 - **Status** is `PENDING`, `SETTLED` or `DROPPED`. Dropped transactions stay in
   `raw_transaction` but do not appear in the read model.
 
@@ -192,13 +222,26 @@ Changing a rule does not change existing rows. To apply it to them, replay the a
 curl -X POST localhost:8081/admin/replay -H 'Content-Type: application/json' -d '{"accountId": "22222222-2222-2222-2222-222222222222"}'
 ```
 
-That ID is the sample account. Add `from` and `to` dates to replay only part of its history.
+That ID is Alex's account. Sam's is `44444444-4444-4444-4444-444444444444`. Add `from` and `to` dates to replay only part of its history.
 
 Replay reads `raw_transaction`, skips dropped rows and sends the rest through the outbox and
 Kafka again. It never contacts the bank, and manual corrections are kept.
 
 You can empty `categorized_transaction` first, but you don't have to. A full replay gives the
 same rows back, apart from new values for `id` and `projected_at`.
+
+## Login
+
+`query-api` needs a signed token (JWT) on every request, and takes the customer's ID from it.
+The ID is never read from the URL or the request body, so changing them cannot reach another
+customer's data.
+
+In the demo, `POST /demo/login` with `{"customer": "alex"}` or `{"customer": "sam"}` returns a
+token that lasts an hour. For a bank, replace `DemoLogin` and the demo's login page with the
+bank's own login.
+
+`/admin/replay` is on `ingestion-service`, which has no login yet. See
+[what must be fixed](4-build-plan.md#what-must-be-fixed-first).
 
 ## API
 
@@ -211,7 +254,7 @@ Dates look like `2026-12-30` and are in UTC. `from` is included and `to` is not.
 | `GET /api/categories` | Categories used by the rules, plus `UNCATEGORIZED` |
 | `GET /api/analytics/spend-by-category` | Total and count per category |
 | `GET /api/analytics/spend-over-time` | Totals per `day`, `week` or `month`, including zeros |
-| `PATCH /api/transactions/{dedupKey}/category` | Saves a correction, e.g. `{"category": "Bills"}`. 404 if the transaction does not exist. |
+| `PATCH /api/transactions/{id}/category` | Saves a correction, e.g. `{"category": "Bills"}`. 404 if the customer has no such transaction. |
 
 - **`/api/transactions`** accepts `from`, `to`, `category` (repeatable), `status`, `search`,
   `page` and `size`. It returns `items`, `page`, `size` and `hasMore`.

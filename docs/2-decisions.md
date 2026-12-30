@@ -88,8 +88,8 @@ reads from there. Replaying from Kafka would mean keeping its messages forever a
 **For:** R10, R11
 
 Saving to Postgres and sending to Kafka separately can lose events in a crash. Instead, we save
-the event in an `outbox` table along with the transaction, and send it from there. Debezium does the same job, but is another
-system to run.
+the event in an `outbox` table along with the transaction, and send it from there. Debezium
+does the same job, but is another system to run.
 
 **Trade-off:** events arrive about a second later, and sometimes twice. Only one copy can send
 at a time, to keep them in order.
@@ -178,9 +178,12 @@ reach the bank tokens.
 
 **For:** R13
 
-*Changed December 2026:* the demo has one user and no login. Customers already have a login at
-the bank, so we use that instead of building one. Every query is limited to the logged-in
-customer.
+*Changed December 2026:* the first version had one user and no login. Customers already have a
+login at the bank, so we use that instead of building one. Every query is limited to the
+logged-in customer.
+
+The demo has a stand-in that issues the same kind of signed token, without a password. The
+queries trust only the token, so they stay the same when the bank's login replaces it.
 
 **Trade-off:** we depend on the bank's login being available.
 

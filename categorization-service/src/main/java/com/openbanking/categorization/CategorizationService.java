@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
 /**
  * Turns an event into a projection row. The categorisation cascade:
  * manual override > merchant rule > provider category > UNCATEGORIZED.
- * Every write is an idempotent upsert keyed on dedup_key, which makes
+ * Every write is an idempotent upsert keyed on account and dedup_key, which makes
  * at-least-once delivery and replay safe.
  */
 @Service
@@ -32,42 +32,46 @@ public class CategorizationService {
 
     @Transactional
     public void apply(TransactionEvent event) {
+        UUID accountId = UUID.fromString(event.accountId());
         if (TransactionEvent.DROPPED.equals(event.eventType())) {
-            jdbc.update("DELETE FROM read_model.categorized_transaction WHERE dedup_key = ?",
-                    event.dedupKey());
+            delete(accountId, event.dedupKey());
             return;
         }
 
         TransactionPayload p = event.payload();
-        Decision decision = decide(event.dedupKey(), p);
+        Decision decision = decide(accountId, event.dedupKey(), p);
 
         jdbc.update("INSERT INTO read_model.categorized_transaction " +
-                        "(id, account_id, dedup_key, amount_minor, currency, booked_at, description, " +
+                        "(id, customer_id, account_id, dedup_key, amount_minor, currency, booked_at, description, " +
                         " merchant_name, status, category, category_source, projected_at) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now()) " +
-                        "ON CONFLICT (dedup_key) DO UPDATE SET " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now()) " +
+                        "ON CONFLICT (account_id, dedup_key) DO UPDATE SET " +
                         " amount_minor = EXCLUDED.amount_minor, currency = EXCLUDED.currency, " +
                         " booked_at = EXCLUDED.booked_at, description = EXCLUDED.description, " +
                         " merchant_name = EXCLUDED.merchant_name, status = EXCLUDED.status, " +
                         " category = EXCLUDED.category, category_source = EXCLUDED.category_source, " +
                         " projected_at = now()",
-                UUID.randomUUID(), UUID.fromString(event.accountId()), event.dedupKey(),
+                UUID.randomUUID(), UUID.fromString(event.customerId()), accountId, event.dedupKey(),
                 p.amountMinor(), p.currency(),
                 OffsetDateTime.ofInstant(p.bookedAt(), ZoneOffset.UTC),
                 p.description(), p.merchantName(), p.status(),
                 decision.category(), decision.source());
 
         if (TransactionEvent.SETTLED.equals(event.eventType()) && p.supersedesDedupKey() != null) {
-            jdbc.update("DELETE FROM read_model.categorized_transaction WHERE dedup_key = ?",
-                    p.supersedesDedupKey());
+            delete(accountId, p.supersedesDedupKey());
         }
     }
 
-    private Decision decide(String dedupKey, TransactionPayload p) {
+    private void delete(UUID accountId, String dedupKey) {
+        jdbc.update("DELETE FROM read_model.categorized_transaction WHERE account_id = ? AND dedup_key = ?",
+                accountId, dedupKey);
+    }
+
+    private Decision decide(UUID accountId, String dedupKey, TransactionPayload p) {
         // 1. Manual override always wins.
         List<String> override = jdbc.queryForList(
-                "SELECT category FROM read_model.category_override WHERE dedup_key = ?",
-                String.class, dedupKey);
+                "SELECT category FROM read_model.category_override WHERE account_id = ? AND dedup_key = ?",
+                String.class, accountId, dedupKey);
         if (!override.isEmpty()) {
             return new Decision(override.get(0), "MANUAL");
         }
