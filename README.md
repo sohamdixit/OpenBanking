@@ -1,94 +1,60 @@
 # Open Banking Spend Tracker
 
-A personal finance aggregator that connects to a real UK bank account through
-Open Banking, pulls transactions on a schedule, categorises them, and shows where
-the money went.
+A personal finance app that collects bank transactions, sorts them into categories and
+shows where the money went. It is also a project for learning how to build an
+event-driven pipeline with Kafka.
 
-The point of this project is not the dashboard. The dashboard is the excuse. The
-point is the **ingestion pipeline behind it** — the part that has to cope with a
-provider that will hand you the same transaction twice, change a transaction's ID
-after it settles, expire your consent after 90 days, and rate-limit you if you ask
-too often.
-
-## In one sentence
-
-Poll TrueLayer for new transactions → write them to a raw store → publish
-them as events through Kafka → categorise them → project them into a read model →
-serve a dashboard from that read model.
-
-## The stack
-
-| Layer | Choice |
-| --- | --- |
-| Bank connectivity | TrueLayer Data API, sandbox first (planned) |
-| Backend | Java 21, Spring Boot 3, Gradle multi-module |
-| Messaging | Apache Kafka (self-hosted via Docker Compose) |
-| Storage | PostgreSQL — separate schemas for write side and read side |
-| Frontend | React + Recharts |
-| Local dev | Docker Compose |
-| Testing | JUnit 5, Testcontainers (Postgres + Kafka), WireMock (TrueLayer) (planned) |
-
-Three deployable services: `ingestion-service`, `categorization-service`,
-`query-api`.
-
-## Status
-
-**Runnable demo on seeded data.** The pipeline works end to end, from the raw store
-through Kafka to the dashboard. The bank connection is not built yet, so
-`ingestion-service` loads fixture transactions instead.
-
-| Built | Planned |
-| --- | --- |
-| Seeded transactions (75 days) | TrueLayer connect flow, tokens and consent expiry |
-| Transactional outbox and Kafka publishing | Scheduled polling, deduplication, backoff, manual sync |
-| Rule-based categorisation with manual overrides | Pending-to-settled matching |
-| Replay from `raw_transaction` | Outbox cleanup, custom metrics, structured logs |
-| Query API and dashboard | Automated tests |
-
-The docs below describe the target design, including the planned parts.
+It currently runs on made-up transactions. Connecting a real bank through TrueLayer is
+the next step.
 
 ## Run it
 
-Requires Docker.
+You need Docker, with ports 3001, 5432, 8080–8082 and 8090 free.
 
 ```bash
 docker compose up -d --build
 ```
 
-| URL | What |
+| URL | What it is |
 | --- | --- |
 | http://localhost:3001 | Dashboard |
 | http://localhost:8080/api/accounts | `query-api` |
-| http://localhost:8090 | kafka-ui |
+| http://localhost:8090 | kafka-ui, for looking at messages |
 
-More in [`docs/07-local-dev.md`](docs/07-local-dev.md).
+To stop it and delete its data:
 
-## How to read these docs
+```bash
+docker compose down -v
+```
 
-Read them in order. Each one answers a single question.
+## What's built
 
-| Doc | Question it answers |
+| Built | Not built yet |
 | --- | --- |
-| [`docs/01-overview.md`](docs/01-overview.md) | What is this, and what is Open Banking actually? |
-| [`docs/02-architecture.md`](docs/02-architecture.md) | What are the pieces and how do they fit together? |
-| [`docs/03-data-model.md`](docs/03-data-model.md) | What is stored, and in what shape? |
-| [`docs/04-ingestion.md`](docs/04-ingestion.md) | How do transactions actually get in? (the hard part) |
-| [`docs/05-events-and-consumers.md`](docs/05-events-and-consumers.md) | What goes on the topic, and what happens downstream? |
-| [`docs/06-api-and-frontend.md`](docs/06-api-and-frontend.md) | What does the user see, and what serves it? |
-| [`docs/07-local-dev.md`](docs/07-local-dev.md) | How do I run and test this on my machine? |
-| [`docs/08-decisions.md`](docs/08-decisions.md) | Why is it built this way and not some other way? |
-| [`docs/09-build-plan.md`](docs/09-build-plan.md) | What order do I build it in? |
+| About 75 days of sample transactions | Connecting a bank through TrueLayer |
+| Publishing through an outbox and Kafka | Scheduled polling and deduplication |
+| Categories from rules, with manual corrections | Matching pending transactions to settled ones |
+| Replay, to rebuild categories from stored data | Automated tests |
+| Query API and dashboard | |
 
-Diagrams are Mermaid, so they render inline on GitHub.
+## Stack
 
-## An honest note on scale
+Java 21, Spring Boot 3, Gradle, PostgreSQL 16, Kafka, React and Recharts.
 
-This system moves perhaps a few dozen transactions per day for a single user.
-Kafka, CQRS and three separate services are **not** required at that volume — a
-single Spring Boot app with one Postgres table would do the same job.
+## Working on it
 
-They are here deliberately, because the goal is to build and understand a
-production-shaped event-driven pipeline. Where a piece is present for that reason
-rather than for load, [`docs/08-decisions.md`](docs/08-decisions.md) says so
-explicitly. Every architectural choice in this repo also has at least one *real*
-technical justification at this scale — if it doesn't, it gets cut.
+- **Frontend:** run `npm install` and `npm run dev` in `frontend/`. It serves on port 3000
+  and uses the API running in Docker.
+- **Backend:** run the services in Docker. Kafka is not reachable from outside it.
+- **Database:** `infra/postgres/init.sql` only runs on an empty database. After changing
+  it, run `docker compose down -v` and start again.
+- **Settings:** all optional. Copy `.env.example` to `.env` to change them. Never commit
+  `.env`.
+
+There is no login, so do not expose these services to the internet.
+
+## Docs
+
+- [Design](docs/design.md): the requirements, and how it works today
+- [TrueLayer plan](docs/truelayer-plan.md): what comes next
+- [Decisions](docs/decisions.md): what was chosen, and why
