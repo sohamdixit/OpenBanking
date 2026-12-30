@@ -1,4 +1,4 @@
-# TrueLayer plan
+# 4. TrueLayer plan
 
 What is needed to replace the sample data with a real bank. None of this is built yet.
 
@@ -39,7 +39,7 @@ Everything new is in `ingestion-service`, apart from the connect page in the das
 
 ## Steps
 
-| Step | Done when | [Requirement](design.md#requirements) |
+| Step | Done when | [Requirement](1-requirements.md#what-it-must-do) |
 | --- | --- | --- |
 | 1. Try the sandbox | The questions below are answered, with saved responses | Checks C2–C4 |
 | 2. Connect a bank | The connect flow saves a connection, its accounts and encrypted tokens | R1, R8 |

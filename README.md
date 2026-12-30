@@ -55,6 +55,9 @@ There is no login, so do not expose these services to the internet.
 
 ## Docs
 
-- [Design](docs/design.md): the requirements, and how it works today
-- [TrueLayer plan](docs/truelayer-plan.md): what comes next
-- [Decisions](docs/decisions.md): what was chosen, and why
+Read them in this order:
+
+1. [Requirements](docs/1-requirements.md): what the app must do, and its limits
+2. [Decisions](docs/2-decisions.md): what was chosen to meet them, and why
+3. [Design](docs/3-design.md): how it works today
+4. [TrueLayer plan](docs/4-truelayer-plan.md): what comes next

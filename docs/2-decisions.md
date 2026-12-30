@@ -1,7 +1,8 @@
-# Decisions
+# 2. Decisions
 
 What was chosen, why, and what it costs. All were made in September 2026 unless noted.
-"For" lists the [requirements and limits](design.md#requirements) behind each one.
+"For" lists the [requirements and limits](1-requirements.md#what-it-must-do) behind each one. The
+[design](3-design.md) shows how they fit together.
 
 ## Bank connection
 
@@ -68,8 +69,9 @@ database table would do the same job.
 
 **For:** R5, C3
 
-*December 2026.* `raw_transaction` already keeps the full history, so replay reads from
-there. Replaying from Kafka would mean keeping its messages forever and backing them up too.
+*December 2026.* Replay means categorising old transactions again after the rules
+change. The `raw_transaction` table in Postgres already keeps the full history, so replay
+reads from there. Replaying from Kafka would mean keeping its messages forever and backing them up too.
 
 **Trade-off:** replay is not a reason to have Kafka.
 
@@ -77,8 +79,8 @@ there. Replaying from Kafka would mean keeping its messages forever and backing 
 
 **For:** R3, R10
 
-Without Kafka this would not be needed. Saving to Postgres and sending to Kafka separately can lose events in a crash. Saving an
-outbox row with the transaction avoids that. Debezium does the same job, but is another
+Without Kafka this would not be needed. Saving to Postgres and sending to Kafka separately can lose events in a crash. Instead, we save
+the event in an `outbox` table along with the transaction, and send it from there. Debezium does the same job, but is another
 system to run.
 
 **Trade-off:** events arrive about a second later, and sometimes twice.
